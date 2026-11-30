@@ -80,7 +80,7 @@ const HOURS_PER_CLASS = 3; // 수업 1회 = 3시간 (정산 계산 기준)
 const weekdaySortKey = (d) => (d === 0 ? 6 : d - 1);
 const sortWeekdays = (arr) => [...arr].sort((a, b) => weekdaySortKey(a) - weekdaySortKey(b));
 
-// 요일 색: 토 파랑 · 일 빨강 · 월 노랑 · 화 초록 · 그 외 요일 보라 · 추가/직보 수업 핑크
+// 요일 색: 토 파랑 · 일 빨강 · 월 노랑 · 화 초록 · 그 외 요일 보라 · 추가/직보 수업 갈색
 const dayTone = (w) => (w === 6 ? "sat" : w === 0 ? "sun" : w === 1 ? "mon" : w === 2 ? "tue" : "etc");
 const dowOf = (key) => new Date(`${key}T00:00:00`).getDay();
 const lessonTone = (l) => (l.type === "extra" ? "xtra" : dayTone(dowOf(l.date)));
@@ -137,7 +137,7 @@ const EVENT_COLORS = [
   { key: "teal", label: "청록" },
   { key: "orange", label: "주황" },
   { key: "pink", label: "분홍" },
-  { key: "brown", label: "갈색" },
+  { key: "brown", label: "남색" },
 ];
 function lastDayOfMonthKey(key) {
   const d = new Date(`${key}T00:00:00`);
@@ -3152,7 +3152,7 @@ const CSS = `
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
   --accent:#2448d8; --accent-ink:#ffffff; --accent-soft:#e9eeff;
   --sat:#3b82f6; --sat-bg:#edf4ff; --sun:#e11d48; --sun-bg:#fff0f3;
-  --mon:#d97706; --mon-bg:#fff7e3; --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#e0157a; --xtra-bg:#ffeaf4;
+  --mon:#d97706; --mon-bg:#fff7e3; --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#8a5a2b; --xtra-bg:#f6ede3;
   --swap:#ea580c; --swap-bg:#fff2e8; --swap-line:#fed3b4;
   --mine:#fde68a; --mine-ink:#6b4400; --ok:#059669; --ok-bg:#e7f8ef; --danger:#e5484d; --danger-bg:#fdecec;
   --chip:#ffffffd9;
@@ -3165,7 +3165,7 @@ const CSS = `
   --bg:#0f131a; --surface:#171c25; --line:#262d3a; --ink:#e9edf4; --sub:#9aa3b2; --faint:#687182;
   --accent:#6f8dff; --accent-ink:#0b1020; --accent-soft:#1d2645;
   --sat:#7fb0ff; --sat-bg:#172338; --sun:#fb7185; --sun-bg:#2a1820;
-  --mon:#fbbf24; --mon-bg:#2a2214; --tue:#34d399; --tue-bg:#13281f; --etc:#e879f9; --etc-bg:#2a1830; --xtra:#ff6fae; --xtra-bg:#35162a;
+  --mon:#fbbf24; --mon-bg:#2a2214; --tue:#34d399; --tue-bg:#13281f; --etc:#e879f9; --etc-bg:#2a1830; --xtra:#d2a679; --xtra-bg:#2e2318;
   --swap:#fb923c; --swap-bg:#2c1c10; --swap-line:#5a3518; --mine:#fcd34d; --mine-ink:#3a2600;
   --ok:#34d399; --ok-bg:#13281f; --danger:#ff6b6f; --danger-bg:#2c1416; --chip:#ffffff14; color-scheme:dark }}
 .hs-root *{box-sizing:border-box}
@@ -3323,9 +3323,9 @@ const CSS = `
 .hs-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--swap);flex-shrink:0}
 .hs-cc .hs-dot{position:absolute;top:4px;right:4px}
 .ev-slate{--ec:#64748b;--eb:#eef1f5} .ev-teal{--ec:#0f9488;--eb:#e2f6f3} .ev-orange{--ec:#ea6a0c;--eb:#fff0e3}
-.ev-pink{--ec:#db2777;--eb:#fde9f2} .ev-brown{--ec:#8a5a2b;--eb:#f5ece2}
+.ev-pink{--ec:#db2777;--eb:#fde9f2} .ev-brown{--ec:#3b4aa8;--eb:#e8ebfa}
 @media (prefers-color-scheme: dark){ .ev-slate{--ec:#a3b1c4;--eb:#232a35} .ev-teal{--ec:#2dd4bf;--eb:#12302c}
- .ev-orange{--ec:#fb923c;--eb:#33210f} .ev-pink{--ec:#f472b6;--eb:#33172a} .ev-brown{--ec:#d2a679;--eb:#2e2318} }
+ .ev-orange{--ec:#fb923c;--eb:#33210f} .ev-pink{--ec:#f472b6;--eb:#33172a} .ev-brown{--ec:#8f9cf0;--eb:#1c2140} }
 .hs-cweek .evbar{align-self:start;font-style:normal;font-size:9.5px;font-weight:700;line-height:13px;margin:1px 2px 0;padding:0 3px;border-radius:4px;background:var(--ec);color:#fff;white-space:nowrap;overflow:hidden;text-overflow:clip}
 .hs-cweek .evbar.cl{margin-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
 .hs-cweek .evbar.cr{margin-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
@@ -3438,7 +3438,7 @@ const CSS = `
 .hs-capture{width:1400px;padding:24px;background:#ffffff;color:#141922;
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
   --sat:#3b82f6; --sat-bg:#edf4ff; --sun:#e11d48; --sun-bg:#fff0f3; --mon:#d97706; --mon-bg:#fff7e3;
-  --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#e0157a; --xtra-bg:#ffeaf4; --swap:#ea580c; --mine:#fde68a; --mine-ink:#6b4400}
+  --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#8a5a2b; --xtra-bg:#f6ede3; --swap:#ea580c; --mine:#fde68a; --mine-ink:#6b4400}
 
 @media (min-width:1000px){
   .hs-shell{display:grid;grid-template-columns:440px minmax(0,1fr);height:100vh;height:100dvh;max-width:1680px;margin:0 auto}
