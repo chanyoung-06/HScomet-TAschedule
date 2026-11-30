@@ -80,10 +80,10 @@ const HOURS_PER_CLASS = 3; // 수업 1회 = 3시간 (정산 계산 기준)
 const weekdaySortKey = (d) => (d === 0 ? 6 : d - 1);
 const sortWeekdays = (arr) => [...arr].sort((a, b) => weekdaySortKey(a) - weekdaySortKey(b));
 
-// 요일 색: 토 파랑 · 일 빨강 · 월 노랑 · 화 초록 · 그 외 요일과 추가 수업 보라
+// 요일 색: 토 파랑 · 일 빨강 · 월 노랑 · 화 초록 · 그 외 요일 보라 · 추가/직보 수업 핑크
 const dayTone = (w) => (w === 6 ? "sat" : w === 0 ? "sun" : w === 1 ? "mon" : w === 2 ? "tue" : "etc");
 const dowOf = (key) => new Date(`${key}T00:00:00`).getDay();
-const lessonTone = (l) => (l.type === "extra" ? "etc" : dayTone(dowOf(l.date)));
+const lessonTone = (l) => (l.type === "extra" ? "xtra" : dayTone(dowOf(l.date)));
 // 추가 수업 구분: 추가 / 직보 (예전 데이터는 수업명에 '직보'가 있으면 직보로 간주)
 const kindOf = (l) => (l.type !== "extra" ? "" : l.kind || (/직보/.test(l.title || "") ? "직보" : "추가"));
 // 수업명에서 기수 숫자만: "한성 34기" → "34"
@@ -1708,7 +1708,7 @@ export default function Page() {
       .sort()
       .map((d) => {
         const allExtra = g[d].every((l) => l.type === "extra");
-        const t = allExtra ? "etc" : dayTone(dowOf(d));
+        const t = allExtra ? "xtra" : dayTone(dowOf(d));
         return (
           <div key={d} className="hs-day">
             <div className={`hs-date ${t} ${d < todayKey ? "past" : ""}`}>
@@ -2278,7 +2278,7 @@ export default function Page() {
                 </span>
                 <div className="hs-track">
                   <i style={{ width: `${(s.reg / max) * 100}%`, background: "var(--accent)" }} />
-                  <i style={{ width: `${(s.ext / max) * 100}%`, background: "var(--etc)" }} />
+                  <i style={{ width: `${(s.ext / max) * 100}%`, background: "var(--xtra)" }} />
                 </div>
                 <span className="n">{s.total}</span>
                 <span className="hs-sub">
@@ -2289,7 +2289,7 @@ export default function Page() {
           })}
           <div className="hs-legend">
             <span style={{ "--k": "var(--accent)" }}>정규</span>
-            <span style={{ "--k": "var(--etc)" }}>추가·직보</span>
+            <span style={{ "--k": "var(--xtra)" }}>추가·직보</span>
           </div>
         </div>
         <div className="hs-panel">
@@ -2850,6 +2850,17 @@ export default function Page() {
               clickable
                 ? () => {
                     setSelDay(ds);
+                    // 관리 탭에서 수업 추가/일정 추가를 열어 둔 상태면 그 날짜를 입력칸에 바로 넣음
+                    if (mode === "admin" && adminTab === "set" && openSection === "add") {
+                      setExtra((x) => ({ ...x, date: ds, until: x.until && x.until >= ds ? x.until : lastDayOfMonthKey(ds) }));
+                      showToast(`수업 날짜: ${prettyDate(ds)}`);
+                      return;
+                    }
+                    if (mode === "admin" && adminTab === "set" && openSection === "event") {
+                      setEvForm((f) => ({ ...f, start: ds, end: ds }));
+                      showToast(`일정 날짜: ${prettyDate(ds)}`);
+                      return;
+                    }
                     if (mode === "admin") setAdminTab("sched");
                     setSchedView("cal");
                   }
@@ -3141,7 +3152,7 @@ const CSS = `
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
   --accent:#2448d8; --accent-ink:#ffffff; --accent-soft:#e9eeff;
   --sat:#3b82f6; --sat-bg:#edf4ff; --sun:#e11d48; --sun-bg:#fff0f3;
-  --mon:#d97706; --mon-bg:#fff7e3; --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff;
+  --mon:#d97706; --mon-bg:#fff7e3; --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#e0157a; --xtra-bg:#ffeaf4;
   --swap:#ea580c; --swap-bg:#fff2e8; --swap-line:#fed3b4;
   --mine:#fde68a; --mine-ink:#6b4400; --ok:#059669; --ok-bg:#e7f8ef; --danger:#e5484d; --danger-bg:#fdecec;
   --chip:#ffffffd9;
@@ -3154,7 +3165,7 @@ const CSS = `
   --bg:#0f131a; --surface:#171c25; --line:#262d3a; --ink:#e9edf4; --sub:#9aa3b2; --faint:#687182;
   --accent:#6f8dff; --accent-ink:#0b1020; --accent-soft:#1d2645;
   --sat:#7fb0ff; --sat-bg:#172338; --sun:#fb7185; --sun-bg:#2a1820;
-  --mon:#fbbf24; --mon-bg:#2a2214; --tue:#34d399; --tue-bg:#13281f; --etc:#e879f9; --etc-bg:#2a1830;
+  --mon:#fbbf24; --mon-bg:#2a2214; --tue:#34d399; --tue-bg:#13281f; --etc:#e879f9; --etc-bg:#2a1830; --xtra:#ff6fae; --xtra-bg:#35162a;
   --swap:#fb923c; --swap-bg:#2c1c10; --swap-line:#5a3518; --mine:#fcd34d; --mine-ink:#3a2600;
   --ok:#34d399; --ok-bg:#13281f; --danger:#ff6b6f; --danger-bg:#2c1416; --chip:#ffffff14; color-scheme:dark }}
 .hs-root *{box-sizing:border-box}
@@ -3214,7 +3225,7 @@ const CSS = `
 .hs-chip.none{color:var(--faint)}
 .hs-chip.absent{text-decoration:line-through;opacity:.7}
 .hs-tag{font-size:11px;padding:2px 7px;border-radius:6px;font-weight:700;margin-left:6px;vertical-align:1px;white-space:nowrap}
-.hs-tag.extra{background:var(--etc-bg);color:var(--etc);border:1px solid var(--etc)}
+.hs-tag.extra{background:var(--xtra-bg);color:var(--xtra);border:1px solid var(--xtra)}
 .hs-tag.rq{background:var(--swap-bg);color:var(--swap)}
 .hs-att{display:flex;gap:6px;margin-top:8px}
 .hs-att button{flex:1;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-size:13px;font-weight:700;color:var(--sub)}
@@ -3223,9 +3234,9 @@ const CSS = `
 .hs-act{margin-top:6px;width:100%;border:1px solid var(--line)!important;background:var(--surface)!important;border-radius:10px;padding:8px;font-size:13px;font-weight:600;color:var(--sub)}
 .hs-act.pending{color:var(--swap);border-color:var(--swap-line)!important;background:var(--swap-bg)!important}
 .sat{--c:var(--sat);--cb:var(--sat-bg)} .sun{--c:var(--sun);--cb:var(--sun-bg)}
-.mon{--c:var(--mon);--cb:var(--mon-bg)} .tue{--c:var(--tue);--cb:var(--tue-bg)} .etc{--c:var(--etc);--cb:var(--etc-bg)}
+.mon{--c:var(--mon);--cb:var(--mon-bg)} .tue{--c:var(--tue);--cb:var(--tue-bg)} .etc{--c:var(--etc);--cb:var(--etc-bg)} .xtra{--c:var(--xtra);--cb:var(--xtra-bg)}
 .hs-date.sat .w,.hs-date.sat .d{color:var(--sat)} .hs-date.sun .w,.hs-date.sun .d{color:var(--sun)}
-.hs-date.mon .w{color:var(--mon)} .hs-date.tue .w{color:var(--tue)} .hs-date.etc .w{color:var(--etc)}
+.hs-date.mon .w{color:var(--mon)} .hs-date.tue .w{color:var(--tue)} .hs-date.etc .w{color:var(--etc)} .hs-date.xtra .w{color:var(--xtra)}
 .hs-panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}
 .hs-panel h3{font-size:14px;margin:0}
 .hs-stack{display:flex;flex-direction:column;gap:10px}
@@ -3415,7 +3426,7 @@ const CSS = `
 .hs-bl{background:var(--cb);border-left:3px solid var(--c);border-radius:6px;padding:4px 6px;font-size:11.5px;line-height:1.35;min-width:0}
 .hs-bl .bt{display:flex;align-items:center;flex-wrap:wrap;gap:0 4px}
 .hs-bl .bt b{font-size:12px;flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:keep-all}
-.hs-bl .k{color:var(--etc);font-weight:700;font-size:10.5px;flex-shrink:0}
+.hs-bl .k{color:var(--xtra);font-weight:700;font-size:10.5px;flex-shrink:0}
 .hs-bl .btm{color:var(--sub);font-family:var(--mono);font-size:10.5px}
 .hs-bl .bp{display:flex;flex-wrap:wrap;gap:0 5px;overflow-wrap:anywhere}
 .hs-bl .bp .me{background:var(--mine);color:var(--mine-ink);font-weight:700;border-radius:4px;padding:0 3px}
@@ -3427,7 +3438,7 @@ const CSS = `
 .hs-capture{width:1400px;padding:24px;background:#ffffff;color:#141922;
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
   --sat:#3b82f6; --sat-bg:#edf4ff; --sun:#e11d48; --sun-bg:#fff0f3; --mon:#d97706; --mon-bg:#fff7e3;
-  --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --swap:#ea580c; --mine:#fde68a; --mine-ink:#6b4400}
+  --tue:#059669; --tue-bg:#eafaf2; --etc:#b026c4; --etc-bg:#fbefff; --xtra:#e0157a; --xtra-bg:#ffeaf4; --swap:#ea580c; --mine:#fde68a; --mine-ink:#6b4400}
 
 @media (min-width:1000px){
   .hs-shell{display:grid;grid-template-columns:440px minmax(0,1fr);height:100vh;height:100dvh;max-width:1680px;margin:0 auto}
