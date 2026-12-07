@@ -118,6 +118,24 @@ function formatMan(won) {
   return `${parseFloat((Math.round(won) / 10000).toFixed(2))}만원`;
 }
 const won = (n) => Math.round(n).toLocaleString("ko-KR");
+// 출근으로 치는 상태 (지각도 수업 횟수에는 포함)
+const worked = (att) => att === "present" || att === "late";
+const lateOf = (l, name) => (l.attendance?.[name] === "late" ? Number(l.lateMin?.[name]) || 0 : 0);
+// 지각 반영한 실제 근무 시간 (시간 단위). 지각은 10분 단위
+const workedHours = (l, name) => Math.max(0, HOURS_PER_CLASS - lateOf(l, name) / 60);
+// 180분 → "3H", 160분 → "2H40M"
+function hoursText(h) {
+  const total = Math.round(h * 60);
+  const hh = Math.floor(total / 60);
+  const mm = total % 60;
+  return mm ? `${hh}H${mm}M` : `${hh}H`;
+}
+// 금액: 원 단위 아래는 버림. 100원 단위로 떨어지면 "8.5만원", 아니면 "84,999원"
+function moneyText(x) {
+  const v = Math.floor(x);
+  return v % 100 === 0 ? formatMan(v) : `${won(v)}원`;
+}
+const LATE_OPTIONS = Array.from({ length: 17 }, (_, i) => (i + 1) * 10); // 10~170분
 
 function pad(n) {
   return String(n).padStart(2, "0");
@@ -306,6 +324,39 @@ function withCommas(v) {
 }
 
 // 금액 입력칸: 칠 때마다 쉼표가 붙고, 칸을 벗어나거나 Enter 때 숫자만 저장
+// 시간 선택: 오전/오후 · 시 · 분
+function TimePicker({ value, onChange, label }) {
+  const [hRaw, mRaw] = String(value || "00:00").split(":").map((x) => parseInt(x, 10) || 0);
+  const pm = hRaw >= 12;
+  const h12 = hRaw % 12 || 12;
+  const mins = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+  if (!mins.includes(mRaw)) mins.push(mRaw);
+  mins.sort((a, b) => a - b);
+  const set = (np, nh, nm) => onChange(`${pad((nh % 12) + (np ? 12 : 0))}:${pad(nm)}`);
+  return (
+    <div className="hs-tp" role="group" aria-label={label}>
+      <select value={pm ? "pm" : "am"} onChange={(e) => set(e.target.value === "pm", h12, mRaw)} aria-label={`${label} 오전/오후`}>
+        <option value="am">오전</option>
+        <option value="pm">오후</option>
+      </select>
+      <select value={h12} onChange={(e) => set(pm, Number(e.target.value), mRaw)} aria-label={`${label} 시`}>
+        {[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h) => (
+          <option key={h} value={h}>
+            {h}시
+          </option>
+        ))}
+      </select>
+      <select value={mRaw} onChange={(e) => set(pm, h12, Number(e.target.value))} aria-label={`${label} 분`}>
+        {mins.map((m) => (
+          <option key={m} value={m}>
+            {pad(m)}분
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function MoneyInput({ value, onCommit, placeholder }) {
   const [local, setLocal] = useState(withCommas(value));
   useEffect(() => {
@@ -392,6 +443,7 @@ export default function Page() {
   const [selDay, setSelDay] = useState(todayKey);
   const [filterName, setFilterName] = useState("전체");
   const [openSection, setOpenSection] = useState("");
+  const [attOpen, setAttOpen] = useState(null); // 지각/결근 선택을 펼친 수업 id
   const [currentAssistant, setCurrentAssistant] = useState("");
   const [assistantUnlocked, setAssistantUnlocked] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
@@ -697,7 +749,7 @@ export default function Page() {
           r.total += 1;
           if (lesson.type === "extra") r.ext += 1;
           else r.reg += 1;
-          if (lesson.attendance?.[name] === "present") r.present += 1;
+          if (worked(lesson.attendance?.[name])) r.present += 1;
           r.byClass[lesson.title] = (r.byClass[lesson.title] || 0) + 1;
         });
     });
@@ -724,13 +776,16 @@ export default function Page() {
     const rc = parseHourlyRate(r.cls);
     const re = parseHourlyRate(r.etc);
     const mine = monthLessons.filter((l) => l.assistants.includes(name));
-    const present = mine.filter((l) => l.attendance?.[name] === "present");
+    const present = mine.filter((l) => worked(l.attendance?.[name]));
     const unchecked = mine.filter((l) => !l.attendance?.[name] && l.date <= todayKey);
     const reg = present.filter((l) => l.type !== "extra");
     const ext = present.filter((l) => l.type === "extra");
     const items = (allowances[name] || []).filter((a) => a.month === monthKey);
     const rateLabel = (x) => (x ? won(x) : "시급");
-    const classMoney = (n) => (rc ? formatMan(n * HOURS_PER_CLASS * rc) : "(시급 미설정)");
+    // 분 단위로 계산해 소수 오차 없이, 원 단위 아래는 버림
+    const minSum = (arr) => arr.reduce((t, l) => t + Math.max(0, HOURS_PER_CLASS * 60 - lateOf(l, name)), 0);
+    const payOf = (arr) => Math.floor((minSum(arr) * (rc || 0)) / 60);
+    const classMoney = (arr) => (rc ? moneyText(payOf(arr)) : "(시급 미설정)");
     let total = 0;
     let complete = !!rc || (!reg.length && !ext.length);
     const out = [`[${month}월 급여 정산]`, "", `<${name}>`, ""];
@@ -742,8 +797,8 @@ export default function Page() {
       Object.keys(c)
         .sort((a, b) => gisuOrder(b) - gisuOrder(a))
         .forEach((k) => out.push(`${gisuLabel(k)}- ${c[k]}회`));
-      out.push(`총 ${reg.length}회 -> ${classMoney(reg.length)}`, "");
-      total += reg.length * HOURS_PER_CLASS * (rc || 0);
+      out.push(`총 ${reg.length}회 -> ${classMoney(reg)}`, "");
+      total += payOf(reg);
     }
     if (ext.length) {
       const c = {};
@@ -755,8 +810,8 @@ export default function Page() {
       Object.keys(c)
         .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || (a.endsWith("추가") ? -1 : 1))
         .forEach((k) => out.push(`${k}- ${c[k]}회`));
-      out.push(`총 ${ext.length}회 -> ${classMoney(ext.length)}`, "");
-      total += ext.length * HOURS_PER_CLASS * (rc || 0);
+      out.push(`총 ${ext.length}회 -> ${classMoney(ext)}`, "");
+      total += payOf(ext);
     }
     // 기타수당: 수업 시급으로 계산하는 것과 기타 시급(·금액)으로 계산하는 것을 나눠 표기
     const clsItems = items.filter((it) => it.amount == null && it.rate === "cls");
@@ -769,8 +824,8 @@ export default function Page() {
           out.push(`${it.desc} -> ${won(it.amount)}원`);
           total += it.amount;
         } else {
-          out.push(`${it.desc}(${it.hours}H) -> ${rate ? formatMan(it.hours * rate) : "(시급 미설정)"}`);
-          total += it.hours * (rate || 0);
+          out.push(`${it.desc}(${it.hours}H) -> ${rate ? moneyText(it.hours * rate) : "(시급 미설정)"}`);
+          total += Math.floor(it.hours * (rate || 0));
           if (!rate) complete = false;
         }
       });
@@ -781,10 +836,16 @@ export default function Page() {
     out.push("", `“총 금액: ${complete ? won(total) : "—"}원 ”`, "", "");
     const dl = (arr) => {
       const g = {};
-      arr.forEach((l) => (g[l.date] ||= []).push(gisu(l.title)));
+      arr.forEach((l) => (g[l.date] ||= []).push({ k: gisu(l.title), late: lateOf(l, name) ? `(${hoursText(workedHours(l, name))})` : "" }));
       return Object.keys(g)
         .sort()
-        .map((d) => `${prettyDate(d)} ${g[d].sort((x, y) => (parseInt(x, 10) || 0) - (parseInt(y, 10) || 0)).join(",")}`);
+        .map(
+          (d) =>
+            `${prettyDate(d)} ${g[d]
+              .sort((x, y) => (parseInt(x.k, 10) || 0) - (parseInt(y.k, 10) || 0))
+              .map((x) => x.k + x.late)
+              .join(",")}`
+        );
     };
     if (reg.length) out.push("<정규수업>", ...dl(reg), "");
     if (ext.length) out.push("<추가,직보수업>", ...dl(ext));
@@ -876,14 +937,22 @@ export default function Page() {
   };
 
   // ── 출근 / 결근 체크 ──
-  const setAttendance = (id, name, status) => {
+  // status: "present" | "late" | "absent". 같은 상태를 다시 누르면 취소. late면 minutes(10분 단위) 저장
+  const setAttendance = (id, name, status, minutes) => {
     setLessons((prev) =>
       prev.map((l) => {
         if (l.id !== id) return l;
         const att = { ...(l.attendance || {}) };
-        if (att[name] === status) delete att[name];
-        else att[name] = status;
-        return { ...l, attendance: att };
+        const lateMin = { ...(l.lateMin || {}) };
+        if (att[name] === status && minutes == null) {
+          delete att[name];
+          delete lateMin[name];
+        } else {
+          att[name] = status;
+          if (status === "late") lateMin[name] = minutes || lateMin[name] || 10;
+          else delete lateMin[name];
+        }
+        return { ...l, attendance: att, lateMin };
       })
     );
   };
@@ -1486,7 +1555,10 @@ export default function Page() {
       const swap = (l.swapHistory || []).map((h) => `${h.from}→${h.to}`).join(" / ");
       const att = l.assistants
         .filter((n) => n !== NO_PERSON)
-        .map((n) => `${n}:${l.attendance?.[n] === "present" ? "출근" : l.attendance?.[n] === "absent" ? "결근" : "-"}`)
+        .map(
+          (n) =>
+            `${n}:${l.attendance?.[n] === "present" ? "출근" : l.attendance?.[n] === "late" ? `지각${lateOf(l, n)}분` : l.attendance?.[n] === "absent" ? "결근" : "-"}`
+        )
         .join(" / ");
       rows.push([l.date, days[dowOf(l.date)], l.start, l.end, l.title, names, l.type === "extra" ? kindOf(l) : "정규", swap, att]);
     });
@@ -1573,7 +1645,7 @@ export default function Page() {
             </span>
           );
         const att = l.attendance?.[n];
-        const mark = att === "present" ? " ✓" : att === "absent" ? " ✗" : "";
+        const mark = att === "present" ? " ✓" : att === "late" ? ` ✓지각${lateOf(l, n)}` : att === "absent" ? " ✗" : "";
         if (h)
           return (
             <span key={i} className={`hs-chip swap ${att === "absent" ? "absent" : ""}`}>
@@ -1617,14 +1689,58 @@ export default function Page() {
         </div>
         {chips(l, currentAssistant)}
         {canCheck && (
-          <div className="hs-att" role="group" aria-label="출근 체크">
-            <button type="button" className={att === "present" ? "on present" : ""} onClick={() => setAttendance(l.id, currentAssistant, "present")}>
-              출근
-            </button>
-            <button type="button" className={att === "absent" ? "on absent" : ""} onClick={() => setAttendance(l.id, currentAssistant, "absent")}>
-              결근
-            </button>
-          </div>
+          <>
+            <div className="hs-att" role="group" aria-label="출근 체크">
+              <button
+                type="button"
+                className={att === "present" ? "on present" : ""}
+                onClick={() => {
+                  setAttendance(l.id, currentAssistant, "present");
+                  setAttOpen(null);
+                }}
+              >
+                출근
+              </button>
+              <button
+                type="button"
+                className={att === "late" ? "on late" : att === "absent" ? "on absent" : attOpen === l.id ? "open" : ""}
+                onClick={() => setAttOpen(attOpen === l.id ? null : l.id)}
+              >
+                {att === "late" ? `지각 ${lateOf(l, currentAssistant)}분` : att === "absent" ? "결근" : "지각/결근"}
+              </button>
+            </div>
+            {attOpen === l.id && (
+              <div className="hs-att sub" role="group" aria-label="지각 결근 선택">
+                <button type="button" className={att === "late" ? "on late" : ""} onClick={() => setAttendance(l.id, currentAssistant, "late")}>
+                  지각
+                </button>
+                <button
+                  type="button"
+                  className={att === "absent" ? "on absent" : ""}
+                  onClick={() => {
+                    setAttendance(l.id, currentAssistant, "absent");
+                    setAttOpen(null);
+                  }}
+                >
+                  결근
+                </button>
+                {att === "late" && (
+                  <select
+                    className="hs-latesel"
+                    value={lateOf(l, currentAssistant)}
+                    aria-label="지각 시간"
+                    onChange={(e) => setAttendance(l.id, currentAssistant, "late", Number(e.target.value))}
+                  >
+                    {LATE_OPTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}분 지각
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </>
         )}
         {canSwap && !past && (
           <button
@@ -1757,7 +1873,7 @@ export default function Page() {
     const past = myLessons.filter((l) => l.date < todayKey);
     const nextUp = upcoming[0];
     const reg = myLessons.filter((l) => l.type !== "extra").length;
-    const presentCnt = myLessons.filter((l) => l.attendance?.[currentAssistant] === "present").length;
+    const presentCnt = myLessons.filter((l) => worked(l.attendance?.[currentAssistant])).length;
     return (
       <>
         <div className="hs-next">
@@ -2345,18 +2461,11 @@ export default function Page() {
           <input type="checkbox" checked={evForm.allDay} onChange={(e) => setEvForm({ ...evForm, allDay: e.target.checked })} /> 종일
         </label>
         {!evForm.allDay && (
-          <div className="hs-when-t">
-            <input
-              type="time"
-              value={evForm.startTime}
-              aria-label="시작 시간"
-              onChange={(e) => {
-                const v = e.target.value;
-                setEvForm({ ...evForm, startTime: v, endTime: addHoursToTime(v, 1) || evForm.endTime });
-              }}
-            />
-            <span>–</span>
-            <input type="time" value={evForm.endTime} aria-label="종료 시간" onChange={(e) => setEvForm({ ...evForm, endTime: e.target.value })} />
+          <div className="hs-when-tp">
+            <span>시작</span>
+            <TimePicker label="시작" value={evForm.startTime} onChange={(v) => setEvForm({ ...evForm, startTime: v, endTime: addHoursToTime(v, 1) || evForm.endTime })} />
+            <span>종료</span>
+            <TimePicker label="종료" value={evForm.endTime} onChange={(v) => setEvForm({ ...evForm, endTime: v })} />
           </div>
         )}
         <div className="hs-swatches" role="group" aria-label="색">
@@ -2461,18 +2570,11 @@ export default function Page() {
       <TextInput value={extra.title} onCommit={(v) => setExtra({ ...extra, title: v })} placeholder="수업명" />
       <div className="hs-when">
         <input type="date" value={extra.date} onChange={(e) => setExtra({ ...extra, date: e.target.value })} aria-label="날짜" />
-        <div className="hs-when-t">
-          <input
-            type="time"
-            value={extra.start}
-            aria-label="시작"
-            onChange={(e) => {
-              const v = e.target.value;
-              setExtra({ ...extra, start: v, end: addHoursToTime(v, 3) || extra.end });
-            }}
-          />
-          <span>–</span>
-          <input type="time" value={extra.end} aria-label="종료" onChange={(e) => setExtra({ ...extra, end: e.target.value })} />
+        <div className="hs-when-tp">
+          <span>시작</span>
+          <TimePicker label="시작" value={extra.start} onChange={(v) => setExtra({ ...extra, start: v, end: addHoursToTime(v, 3) || extra.end })} />
+          <span>종료</span>
+          <TimePicker label="종료" value={extra.end} onChange={(v) => setExtra({ ...extra, end: v })} />
         </div>
       </div>
       <select
@@ -2885,7 +2987,7 @@ export default function Page() {
                 {l.assistants.map((n, i) => {
                   const h = (l.swapHistory || []).find((x) => x.to === n);
                   const att = l.attendance?.[n];
-                  const mark = marks && att === "present" ? "✓" : marks && att === "absent" ? "✗" : "";
+                  const mark = marks && att === "present" ? "✓" : marks && att === "late" ? `✓지각${lateOf(l, n)}` : marks && att === "absent" ? "✗" : "";
                   if (n === NO_PERSON)
                     return (
                       <span key={i} className="none">
@@ -3231,6 +3333,14 @@ const CSS = `
 .hs-att button{flex:1;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-size:13px;font-weight:700;color:var(--sub)}
 .hs-att button.on.present{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
 .hs-att button.on.absent{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}
+.hs-att button.on.late{background:var(--mon-bg);color:var(--mon);border-color:var(--mon)}
+.hs-att button.open{border-color:var(--sub);color:var(--ink)}
+.hs-att.sub{margin-top:6px;flex-wrap:wrap}
+.hs-latesel{flex:1 1 100%;border:1px solid var(--mon);border-radius:10px;padding:8px;font-size:13px;font-weight:700;color:var(--mon);background:var(--surface)}
+.hs-when-tp{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 10px}
+.hs-when-tp > span{font-size:13px;font-weight:700;color:var(--sub)}
+.hs-tp{display:flex;gap:6px;min-width:0}
+.hs-tp select{flex:1;min-width:0;padding:9px 6px;font-size:13px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit}
 .hs-act{margin-top:6px;width:100%;border:1px solid var(--line)!important;background:var(--surface)!important;border-radius:10px;padding:8px;font-size:13px;font-weight:600;color:var(--sub)}
 .hs-act.pending{color:var(--swap);border-color:var(--swap-line)!important;background:var(--swap-bg)!important}
 .sat{--c:var(--sat);--cb:var(--sat-bg)} .sun{--c:var(--sun);--cb:var(--sun-bg)}
