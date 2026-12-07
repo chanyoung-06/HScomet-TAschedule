@@ -121,8 +121,20 @@ const won = (n) => Math.round(n).toLocaleString("ko-KR");
 // 출근으로 치는 상태 (지각도 수업 횟수에는 포함)
 const worked = (att) => att === "present" || att === "late";
 const lateOf = (l, name) => (l.attendance?.[name] === "late" ? Number(l.lateMin?.[name]) || 0 : 0);
-// 지각 반영한 실제 근무 시간 (시간 단위). 지각은 10분 단위
-const workedHours = (l, name) => Math.max(0, HOURS_PER_CLASS - lateOf(l, name) / 60);
+// 수업 길이(분): 시작–종료로 계산. 시간이 없거나 이상하면 기본 3시간
+function lessonMinutes(l) {
+  const toMin = (t) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const a = toMin(l.start);
+  const b = toMin(l.end);
+  if (a == null || b == null || b <= a) return HOURS_PER_CLASS * 60;
+  return b - a;
+}
+// 지각 반영한 실제 근무 시간(분). 지각은 10분 단위
+const workedMinutes = (l, name) => Math.max(0, lessonMinutes(l) - lateOf(l, name));
+const workedHours = (l, name) => workedMinutes(l, name) / 60;
 // 180분 → "3H", 160분 → "2H40M"
 function hoursText(h) {
   const total = Math.round(h * 60);
@@ -783,7 +795,7 @@ export default function Page() {
     const items = (allowances[name] || []).filter((a) => a.month === monthKey);
     const rateLabel = (x) => (x ? won(x) : "시급");
     // 분 단위로 계산해 소수 오차 없이, 원 단위 아래는 버림
-    const minSum = (arr) => arr.reduce((t, l) => t + Math.max(0, HOURS_PER_CLASS * 60 - lateOf(l, name)), 0);
+    const minSum = (arr) => arr.reduce((t, l) => t + workedMinutes(l, name), 0);
     const payOf = (arr) => Math.floor((minSum(arr) * (rc || 0)) / 60);
     const classMoney = (arr) => (rc ? moneyText(payOf(arr)) : "(시급 미설정)");
     let total = 0;
@@ -803,13 +815,15 @@ export default function Page() {
     if (ext.length) {
       const c = {};
       ext.forEach((l) => {
-        const k = `${gisuLabel(gisu(l.title))} ${kindOf(l)}`;
+        // 3시간이 아니면 실제 시간 표기: "20기 직보(4H)"
+        const wm = workedMinutes(l, name);
+        const k = `${gisuLabel(gisu(l.title))} ${kindOf(l)}${wm !== HOURS_PER_CLASS * 60 ? `(${hoursText(wm / 60)})` : ""}`;
         c[k] = (c[k] || 0) + 1;
       });
       out.push(`*추가&직보수업(${rateLabel(rc)})`);
       Object.keys(c)
-        .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || (a.endsWith("추가") ? -1 : 1))
-        .forEach((k) => out.push(`${k}- ${c[k]}회`));
+        .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || (/ 추가/.test(a) ? -1 : 1) || a.localeCompare(b))
+        .forEach((k) => out.push(`${k} -> ${c[k]}회`));
       out.push(`총 ${ext.length}회 -> ${classMoney(ext)}`, "");
       total += payOf(ext);
     }
@@ -836,7 +850,7 @@ export default function Page() {
     out.push("", `“총 금액: ${complete ? won(total) : "—"}원 ”`, "", "");
     const dl = (arr) => {
       const g = {};
-      arr.forEach((l) => (g[l.date] ||= []).push({ k: gisu(l.title), late: lateOf(l, name) ? `(${hoursText(workedHours(l, name))})` : "" }));
+      arr.forEach((l) => (g[l.date] ||= []).push({ k: gisu(l.title), late: workedMinutes(l, name) !== HOURS_PER_CLASS * 60 ? `(${hoursText(workedHours(l, name))})` : "" }));
       return Object.keys(g)
         .sort()
         .map(
