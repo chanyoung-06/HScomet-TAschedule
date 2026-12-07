@@ -456,6 +456,7 @@ export default function Page() {
   const [filterName, setFilterName] = useState("전체");
   const [openSection, setOpenSection] = useState("");
   const [attOpen, setAttOpen] = useState(null); // 지각/결근 선택을 펼친 수업 id
+  const [lessonEdit, setLessonEdit] = useState(null); // 수정 중인 수업 {id, title, date, start, end, cat}
   const [currentAssistant, setCurrentAssistant] = useState("");
   const [assistantUnlocked, setAssistantUnlocked] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
@@ -1295,6 +1296,36 @@ export default function Page() {
       })
     );
   };
+  // ── 이미 등록된 수업 수정 (수업명·날짜·시간·종류) ──
+  const startEditLesson = (l) =>
+    setLessonEdit({ id: l.id, title: l.title, date: l.date, start: l.start, end: l.end, cat: l.type === "extra" ? kindOf(l) || "추가" : "정규" });
+  const saveEditLesson = () => {
+    const e = lessonEdit;
+    if (!e) return;
+    const title = String(e.title || "").trim();
+    if (!title) return showToast("수업명을 입력해 주세요");
+    if (!e.date) return showToast("날짜를 입력해 주세요");
+    pushUndo("수업 수정");
+    setLessons((prev) =>
+      prev.map((l) =>
+        l.id !== e.id
+          ? l
+          : {
+              ...l,
+              title,
+              date: e.date,
+              start: e.start,
+              end: e.end,
+              type: e.cat === "정규" ? "regular" : "extra",
+              kind: e.cat === "정규" ? l.kind : e.cat,
+            }
+      )
+    );
+    setLessonEdit(null);
+    if (e.date.slice(0, 7) !== monthKey) showToast(`${prettyDate(e.date)}로 옮겼어요`);
+    else showToast("수업을 수정했어요");
+  };
+
   const deleteLesson = (id) => {
     if (!window.confirm("이 수업을 삭제할까요?")) return;
     pushUndo("수업 삭제");
@@ -1783,6 +1814,33 @@ export default function Page() {
         </span>
       </div>
       {chips(l)}
+      {lessonEdit && lessonEdit.id === l.id && (
+        <div className="hs-form hs-ledit">
+          <div className="hs-seg" role="group" aria-label="수업 종류">
+            {["정규", "추가", "직보"].map((c) => (
+              <button key={c} type="button" className={lessonEdit.cat === c ? "on" : ""} onClick={() => setLessonEdit({ ...lessonEdit, cat: c })}>
+                {c}
+              </button>
+            ))}
+          </div>
+          <input type="text" value={lessonEdit.title} onChange={(ev) => setLessonEdit({ ...lessonEdit, title: ev.target.value })} placeholder="수업명" />
+          <input type="date" value={lessonEdit.date} onChange={(ev) => setLessonEdit({ ...lessonEdit, date: ev.target.value })} aria-label="날짜" />
+          <div className="hs-when-tp">
+            <span>시작</span>
+            <TimePicker label="시작" value={lessonEdit.start} onChange={(v) => setLessonEdit({ ...lessonEdit, start: v, end: addHoursToTime(v, 3) || lessonEdit.end })} />
+            <span>종료</span>
+            <TimePicker label="종료" value={lessonEdit.end} onChange={(v) => setLessonEdit({ ...lessonEdit, end: v })} />
+          </div>
+          <div className="hs-grid2">
+            <button type="button" className="hs-btn" onClick={() => setLessonEdit(null)}>
+              취소
+            </button>
+            <button type="button" className="hs-btn primary" onClick={saveEditLesson}>
+              저장
+            </button>
+          </div>
+        </div>
+      )}
       <div className="hs-edit">
         {l.assistants.map((name, index) => (
           <AssistantSlot
@@ -1823,6 +1881,9 @@ export default function Page() {
       <div className="hs-card-actions">
         <button type="button" onClick={() => addLessonAssistantSlot(l.id)}>
           + 조교 칸
+        </button>
+        <button type="button" onClick={() => (lessonEdit && lessonEdit.id === l.id ? setLessonEdit(null) : startEditLesson(l))}>
+          수정
         </button>
         <button type="button" className="danger" onClick={() => deleteLesson(l.id)}>
           삭제
@@ -3351,6 +3412,7 @@ const CSS = `
 .hs-att button.open{border-color:var(--sub);color:var(--ink)}
 .hs-att.sub{margin-top:6px;flex-wrap:wrap}
 .hs-latesel{flex:1 1 100%;border:1px solid var(--mon);border-radius:10px;padding:8px;font-size:13px;font-weight:700;color:var(--mon);background:var(--surface)}
+.hs-ledit{margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .hs-when-tp{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 10px}
 .hs-when-tp > span{font-size:13px;font-weight:700;color:var(--sub)}
 .hs-tp{display:flex;gap:6px;min-width:0}
