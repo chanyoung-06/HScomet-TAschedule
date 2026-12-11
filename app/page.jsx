@@ -1643,6 +1643,44 @@ export default function Page() {
     a.click();
     document.body.removeChild(a);
   };
+  // 조교 화면: 내 일정 이미지 (폰이면 공유 시트로 → 사진에 저장, 아니면 다운로드)
+  const exportMyImage = async () => {
+    if (!currentAssistant) return;
+    setExporting(true);
+    const filename = `혜성코멧_${year}년${month}월_${currentAssistant}.png`;
+    try {
+      setCaptureFor(currentAssistant);
+      await new Promise((r) => window.setTimeout(r, 300));
+      const el = document.getElementById("schedule-capture");
+      if (!el) throw new Error("캡처 대상 요소를 찾지 못했습니다.");
+      const { toPng } = await import("html-to-image");
+      const dataUrl = await toPng(el, { pixelRatio: 2, backgroundColor: "#ffffff", cacheBust: true });
+      const blob = await (await fetch(dataUrl)).blob();
+      const file = typeof File !== "undefined" ? new File([blob], filename, { type: "image/png" }) : null;
+      const mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
+      if (mobile && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: filename });
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return; // 사용자가 공유 창을 닫음
+        }
+      }
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast("이미지를 저장했어요");
+    } catch (e) {
+      console.error("이미지 저장 실패", e);
+      window.alert("이미지 저장에 실패했습니다.\n(에러: " + (e?.message || e) + ")");
+    } finally {
+      setCaptureFor(null);
+      setExporting(false);
+    }
+  };
   const exportImage = async () => {
     setExporting(true);
     try {
@@ -1971,6 +2009,9 @@ export default function Page() {
             </span>
           </div>
         </div>
+        <button type="button" className="hs-btn hs-myimg" onClick={exportMyImage} disabled={exporting || !myLessons.length}>
+          {exporting ? "이미지 만드는 중..." : `${month}월 내 일정 이미지 저장`}
+        </button>
         {monthEvents.length > 0 && (
           <>
             <div className="hs-sec">{month}월 학원 일정</div>
@@ -3620,6 +3661,7 @@ const CSS = `
 .hs-bl .bp .none{color:var(--faint)}
 
 /* 이미지 저장용 (화면 밖에서 그림) */
+.hs-myimg{width:100%;margin-top:10px}
 .hs-capture-stage{position:fixed;left:-20000px;top:0;width:1400px;pointer-events:none}
 .hs-capture{width:1400px;padding:24px;background:#ffffff;color:#141922;
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
