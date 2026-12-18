@@ -159,6 +159,88 @@ function md(key) {
   const d = new Date(`${key}T00:00:00`);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
+// ── 푸시 알림 ──
+// 공개 키(VAPID public). 비밀 키는 Vercel 환경변수 VAPID_PRIVATE_KEY에만 둠
+const VAPID_PUBLIC_KEY = "BLDouxc42lR7yfS1s4KV2TJaDUrAMcEuIFmfMs3lu7Hcu7N_5Lsz97Y5GZoMPIAcNIsH6gtBj-IVPHMNYJoLLbU";
+function urlB64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = window.atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+// 이전/현재 수업 목록을 비교해 받을 사람별 알림 문장을 만든다.
+// actor: { role: "admin" } | { role: "assistant", name } — 본인이 한 일은 본인에게 알리지 않음
+function diffLessonsForPush(prev, cur, actor, today) {
+  const out = new Map(); // key → { role, name, kinds:Set, lines:[] }
+  const add = (role, name, kind, line) => {
+    if (role === "assistant" && (!name || name === NO_PERSON)) return;
+    if (actor.role === role && (role === "admin" || actor.name === name)) return;
+    const key = role === "admin" ? "admin" : `a:${name}`;
+    if (!out.has(key)) out.set(key, { role, name: role === "admin" ? "" : name, kinds: new Set(), lines: [] });
+    const r = out.get(key);
+    r.kinds.add(kind);
+    if (!r.lines.includes(line)) r.lines.push(line);
+  };
+  const real = (arr) => (arr || []).filter((n) => n && n !== NO_PERSON);
+  const label = (l) => `${prettyDate(l.date)} ${l.start || ""} ${l.title}${l.type === "extra" && l.kind ? " " + l.kind : ""}`.replace(/\s+/g, " ").trim();
+  const pm = new Map((prev || []).map((l) => [l.id, l]));
+  const cm = new Map((cur || []).map((l) => [l.id, l]));
+  cm.forEach((c, id) => {
+    const p = pm.get(id);
+    if (!p) {
+      if (c.date < today) return;
+      real(c.assistants).forEach((n) => add("assistant", n, "추가", `추가 · ${label(c)}`));
+      return;
+    }
+    if (c.date < today && p.date < today) return;
+    // 대타 요청 → 관리자
+    const newReq = (c.swapRequests || []).filter((n) => !(p.swapRequests || []).includes(n));
+    newReq.forEach((n) => add("admin", "", "대타 요청", `대타 요청 · ${n} · ${label(c)}`));
+    // 대타 승인 → 요청한 조교, 대신 가는 조교
+    const ph = p.swapHistory || [];
+    const newHist = (c.swapHistory || []).slice(ph.length);
+    const handled = new Set();
+    newHist.forEach((h) => {
+      if (h.from) {
+        add("assistant", h.from, "대타 승인", `대타 승인 · ${label(c)} → ${h.to && h.to !== NO_PERSON ? h.to : "대타 미정"}`);
+        handled.add(h.from);
+      }
+      if (h.to && h.to !== NO_PERSON) {
+        add("assistant", h.to, "대타 배정", `대타 배정 · ${label(c)} (${h.from} 대신)`);
+        handled.add(h.to);
+      }
+    });
+    // 요청이 기록 없이 사라짐 = 거절(관리자가 했을 때만)
+    if (actor.role === "admin" && !newHist.length) {
+      (p.swapRequests || [])
+        .filter((n) => !(c.swapRequests || []).includes(n))
+        .forEach((n) => add("assistant", n, "대타 거절", `대타 요청 거절 · ${label(c)}`));
+    }
+    // 배정 변화
+    const pa = real(p.assistants);
+    const ca = real(c.assistants);
+    ca.filter((n) => !pa.includes(n) && !handled.has(n)).forEach((n) => add("assistant", n, "배정", `배정 · ${label(c)}`));
+    pa.filter((n) => !ca.includes(n) && !handled.has(n)).forEach((n) => add("assistant", n, "빠짐", `빠짐 · ${label(p)}`));
+    // 날짜·시간·수업명 변경
+    if (p.date !== c.date || p.start !== c.start || p.end !== c.end || p.title !== c.title || p.type !== c.type || p.kind !== c.kind) {
+      ca.filter((n) => pa.includes(n)).forEach((n) => add("assistant", n, "변경", `변경 · ${label(c)} (전: ${label(p)})`));
+    }
+  });
+  pm.forEach((p, id) => {
+    if (cm.has(id) || p.date < today) return;
+    real(p.assistants).forEach((n) => add("assistant", n, "취소", `취소 · ${label(p)}`));
+  });
+  return [...out.values()].map((r) => {
+    const kinds = [...r.kinds];
+    const title = r.lines.length === 1 ? kinds[0] : kinds.length === 1 ? `${kinds[0]} ${r.lines.length}건` : `일정 변경 ${r.lines.length}건`;
+    const lines = r.lines.map((x) => x.replace(/^[^·]+· /, ""));
+    const body = r.lines.length === 1 ? lines[0] : r.lines.slice(0, 6).join("\n") + (r.lines.length > 6 ? `\n외 ${r.lines.length - 6}건` : "");
+    return { role: r.role, name: r.name, title, body };
+  });
+}
+
 function prettyDate(key) {
   return `${md(key)}(${days[dowOf(key)]})`;
 }
@@ -506,6 +588,12 @@ export default function Page() {
   const [evEditId, setEvEditId] = useState(null); // 수정 중인 일정 id
   const [undoStack, setUndoStack] = useState([]);
   const remoteUpdateRef = useRef(false);
+  // 푸시: 마지막으로 알린 수업 상태 / 아직 안 보낸 로컬 변경
+  const pushBaseRef = useRef(null);
+  const pushLatestRef = useRef(null);
+  const pushTimerRef = useRef(null);
+  const pushActorRef = useRef({ role: "assistant", name: "" });
+  const [pushState, setPushState] = useState("unknown"); // unknown | unsupported | needs-install | off | on | denied | busy
   const toastTimer = useRef(null);
 
   const showToast = (msg) => {
@@ -644,6 +732,151 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, assistants, assistantPasswords, inactiveAssistants, baseSchedule, enabledWeekdays, lessons, allowances, events, rates, adminPassword, academyPassword]);
 
+  // ── 푸시: 수업 변경을 모아서(2.5초) 받을 사람에게 알림 ──
+  const flushPush = () => {
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = null;
+    const base = pushBaseRef.current;
+    const latest = pushLatestRef.current;
+    if (!base || !latest || base === latest) return;
+    pushBaseRef.current = latest;
+    const items = diffLessonsForPush(base, latest, pushActorRef.current, dateKey(new Date()));
+    if (!items.length) return;
+    fetch("/api/push/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }), keepalive: true }).catch(
+      () => {}
+    );
+  };
+  useEffect(() => {
+    if (!storageReady) return;
+    if (!pushBaseRef.current || remoteUpdateRef.current) {
+      // 처음 불러온 값·다른 기기에서 온 변경은 기준만 맞춤 (보내기 전 쌓인 내 변경은 먼저 보냄)
+      if (pushBaseRef.current && pushTimerRef.current) flushPush();
+      pushBaseRef.current = lessons;
+      pushLatestRef.current = lessons;
+      return;
+    }
+    pushLatestRef.current = lessons;
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = window.setTimeout(flushPush, 2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageReady, lessons]);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden" && pushTimerRef.current) flushPush();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 서비스 워커 등록 + 이 기기 알림 상태 확인
+  const pushSubject = () => (role === "admin" ? { role: "admin", name: "" } : { role: "assistant", name: currentAssistant });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+    if (!supported) {
+      setPushState(ios && !standalone ? "needs-install" : "unsupported");
+      return;
+    }
+    navigator.serviceWorker
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then(async (reg) => {
+        const sub = await reg.pushManager.getSubscription();
+        if (Notification.permission === "denied") setPushState("denied");
+        else setPushState(sub ? "on" : "off");
+      })
+      .catch(() => setPushState("unsupported"));
+  }, []);
+  // 로그인한 사람이 바뀌면 이 기기 구독에 이름을 다시 붙임
+  useEffect(() => {
+    if (pushState !== "on") return;
+    const subj = pushSubject();
+    if (subj.role === "assistant" && !subj.name) return;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((sub) => {
+        if (sub)
+          fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...subj, subscription: sub.toJSON() }),
+          }).catch(() => {});
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pushState, role, currentAssistant]);
+  const enablePush = async () => {
+    try {
+      setPushState("busy");
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushState(perm === "denied" ? "denied" : "off");
+        return;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      const sub =
+        (await reg.pushManager.getSubscription()) ||
+        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(VAPID_PUBLIC_KEY) }));
+      const res = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...pushSubject(), subscription: sub.toJSON(), test: true }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `서버 오류 ${res.status}`);
+      setPushState("on");
+      showToast("알림을 켰어요");
+    } catch (e) {
+      console.error("알림 켜기 실패", e);
+      setPushState("off");
+      window.alert("알림을 켜지 못했어요.\n(에러: " + (e?.message || e) + ")");
+    }
+  };
+  const disablePush = async () => {
+    try {
+      setPushState("busy");
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        }).catch(() => {});
+        await sub.unsubscribe();
+      }
+      setPushState("off");
+      showToast("알림을 껐어요");
+    } catch {
+      setPushState("off");
+    }
+  };
+  const pushControl = () => {
+    if (pushState === "unknown") return null;
+    const text =
+      pushState === "on"
+        ? "이 기기에서 알림을 받고 있어요"
+        : pushState === "needs-install"
+          ? "아이폰은 홈 화면에 추가한 앱에서만 알림을 켤 수 있어요"
+          : pushState === "unsupported"
+            ? "이 브라우저는 알림을 지원하지 않아요"
+            : pushState === "denied"
+              ? "알림이 차단돼 있어요. 설정에서 이 앱의 알림을 허용해 주세요"
+              : "대타·일정 변경, 출근 전날 알림을 폰으로 받아요";
+    const canToggle = pushState === "on" || pushState === "off" || pushState === "busy";
+    return (
+      <div className={`hs-push ${pushState === "on" ? "on" : ""}`}>
+        <span>🔔 {text}</span>
+        {canToggle && (
+          <button type="button" disabled={pushState === "busy"} onClick={pushState === "on" ? disablePush : enablePush}>
+            {pushState === "busy" ? "..." : pushState === "on" ? "끄기" : "알림 켜기"}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   // ── 로그인 유지: 저장된 로그인 정보가 지금 비밀번호와 맞으면 자동 입장 ──
   useEffect(() => {
     if (!storageReady) return;
@@ -710,6 +943,7 @@ export default function Page() {
 
   const isAdminRole = role === "admin";
   const isAcademy = role === "academy";
+  pushActorRef.current = isAdminRole || viaAdmin ? { role: "admin" } : { role: "assistant", name: currentAssistant };
   const academyAuthed = academyUnlocked || adminUnlocked; // 관리자 로그인 중이면 학원 화면도 바로 입장
   const authed = isAcademy ? academyAuthed : isAdminRole ? adminUnlocked : assistantUnlocked;
   const monthPrefix = `${year}-${pad(month)}-`;
@@ -2009,6 +2243,7 @@ export default function Page() {
             </span>
           </div>
         </div>
+        {!viaAdmin && pushControl()}
         <button type="button" className="hs-btn hs-myimg" onClick={exportMyImage} disabled={exporting || !myLessons.length}>
           {exporting ? "이미지 만드는 중..." : `${month}월 내 일정 이미지 저장`}
         </button>
@@ -2974,6 +3209,7 @@ export default function Page() {
           </button>
         </div>
       )}
+      {section("push", "알림 (이 기기)", <div className="hs-form">{pushControl()}</div>)}
       {section(
         "acpw",
         "학원 비밀번호",
@@ -3662,6 +3898,11 @@ const CSS = `
 
 /* 이미지 저장용 (화면 밖에서 그림) */
 .hs-myimg{width:100%;margin-top:10px}
+.hs-push{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:13px;color:var(--sub)}
+.hs-push span{flex:1;min-width:0}
+.hs-push.on{border-color:var(--accent);color:var(--ink)}
+.hs-push button{flex-shrink:0;border:0;border-radius:10px;padding:8px 12px;font-weight:700;font-size:13px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
+.hs-push.on button{background:var(--surface);color:var(--sub);border:1px solid var(--line)}
 .hs-capture-stage{position:fixed;left:-20000px;top:0;width:1400px;pointer-events:none}
 .hs-capture{width:1400px;padding:24px;background:#ffffff;color:#141922;
   --bg:#f3f5f9; --surface:#ffffff; --line:#e3e7ef; --ink:#141922; --sub:#5f6878; --faint:#98a0ae;
