@@ -977,7 +977,8 @@ export default function Page() {
 
   const isAdminRole = role === "admin";
   const isAcademy = role === "academy";
-  pushActorRef.current = isAdminRole || viaAdmin ? { role: "admin", name: currentAssistant } : { role: "assistant", name: currentAssistant };
+  // 조교 화면에서 한 일(대타 요청 등)은 관리자가 그 조교 화면을 열어서 했어도 그 조교가 한 것으로 알림
+  pushActorRef.current = isAdminRole ? { role: "admin", name: "" } : { role: "assistant", name: currentAssistant };
   adminAssistantsRef.current = adminAssistants.filter((n) => !inactiveAssistants.includes(n));
   const academyAuthed = academyUnlocked || adminUnlocked; // 관리자 로그인 중이면 학원 화면도 바로 입장
   const authed = isAcademy ? academyAuthed : isAdminRole ? adminUnlocked : assistantUnlocked;
