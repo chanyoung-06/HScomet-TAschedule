@@ -514,7 +514,9 @@ export default function Page() {
   const [inactiveAssistants, setInactiveAssistants] = useState([]);
   const [adminAssistants, setAdminAssistants] = useState([]); // 관리자 권한을 가진 조교 (자기 비밀번호로 관리자 화면 입장 + 관리자 알림)
   const [adminViaTa, setAdminViaTa] = useState(false);
-  const [payName, setPayName] = useState(""); // 관리 → 조교별 정산에서 고른 조교 // 관리자 조교로 로그인해서 관리자 화면이 열린 상태
+  const [payName, setPayName] = useState(""); // 관리 → 조교별 정산에서 고른 조교
+  const [taMenu, setTaMenu] = useState(false); // 조교 화면 ⋯ 메뉴
+  const [showEvents, setShowEvents] = useState(false); // 조교 화면 학원 일정 펼침 // 관리자 조교로 로그인해서 관리자 화면이 열린 상태
   const [baseSchedule, setBaseSchedule] = useState(defaultBaseSchedule);
   const [enabledWeekdays, setEnabledWeekdays] = useState(() => {
     const s = new Set([0, 6]);
@@ -2283,14 +2285,16 @@ export default function Page() {
             </span>
           </div>
         </div>
-        {!viaAdmin && pushControl()}
-        <button type="button" className="hs-btn hs-myimg" onClick={exportMyImage} disabled={exporting || !myLessons.length}>
-          {exporting ? "이미지 만드는 중..." : `${month}월 내 일정 이미지 저장`}
-        </button>
+
         {monthEvents.length > 0 && (
           <>
-            <div className="hs-sec">{month}월 학원 일정</div>
-            {eventChips(monthEvents)}
+            <button type="button" className={`hs-evtoggle ${showEvents ? "on" : ""}`} onClick={() => setShowEvents(!showEvents)} aria-expanded={showEvents}>
+              <span>
+                {month}월 학원 일정 <b>{monthEvents.length}</b>
+              </span>
+              <i>{showEvents ? "▴" : "▾"}</i>
+            </button>
+            {showEvents && eventChips(monthEvents)}
           </>
         )}
         <div className="hs-sec">남은 일정</div>
@@ -3595,9 +3599,47 @@ export default function Page() {
                       ↶ 되돌리기{undoStack.length ? ` ${undoStack.length}` : ""}
                     </button>
                   )}
-                  <button type="button" onClick={logout}>
-                    로그아웃
-                  </button>
+                  {isAdminRole && (
+                    <button type="button" onClick={logout}>
+                      로그아웃
+                    </button>
+                  )}
+                  {!isAdminRole && (
+                    <div className="hs-more">
+                      <button type="button" className="hs-morebtn" onClick={() => setTaMenu(!taMenu)} aria-label="더보기" aria-expanded={taMenu}>
+                        ⋯
+                      </button>
+                      {taMenu && (
+                        <>
+                          <div className="hs-moreback" onClick={() => setTaMenu(false)} />
+                          <div className="hs-moremenu" role="menu">
+                            <button
+                              type="button"
+                              className="item"
+                              disabled={exporting || !myLessons.length}
+                              onClick={() => {
+                                setTaMenu(false);
+                                exportMyImage();
+                              }}
+                            >
+                              {exporting ? "이미지 만드는 중..." : `${month}월 내 일정 이미지 저장`}
+                            </button>
+                            {!viaAdmin && pushControl()}
+                            <button
+                              type="button"
+                              className="item danger"
+                              onClick={() => {
+                                setTaMenu(false);
+                                logout();
+                              }}
+                            >
+                              로그아웃
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -3682,6 +3724,21 @@ const CSS = `
 .hs-month b{font-size:15px;font-variant-numeric:tabular-nums}
 .hs-month button{border:1px solid var(--line);background:var(--surface);width:28px;height:28px;border-radius:8px;color:var(--sub);font-size:14px}
 .hs-who{display:flex;align-items:center;gap:6px}
+.hs-more{position:relative}
+.hs-who .hs-morebtn{font-size:16px;line-height:1;padding:4px 10px;font-weight:700;letter-spacing:1px}
+.hs-moreback{position:fixed;inset:0;z-index:40}
+.hs-moremenu{position:absolute;right:0;top:calc(100% + 6px);z-index:41;width:min(300px,calc(100vw - 32px));background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(20,25,34,.14);padding:8px;display:flex;flex-direction:column;gap:6px}
+.hs-who .hs-moremenu .item{width:100%;text-align:left;border:0;border-radius:10px;padding:11px 12px;font-size:14px;font-weight:600;color:var(--ink);background:none}
+.hs-who .hs-moremenu .item:hover{background:var(--bg)}
+.hs-who .hs-moremenu .item:disabled{color:var(--faint)}
+.hs-who .hs-moremenu .item.danger{color:var(--danger)}
+.hs-who b,.hs-who > button{white-space:nowrap}
+.hs-moremenu .hs-push{margin-top:0;border:0;background:var(--bg)}
+.hs-who .hs-moremenu .hs-push button{border-radius:10px;padding:8px 12px;font-size:13px;border:0;background:var(--accent);color:var(--accent-ink)}
+.hs-who .hs-moremenu .hs-push.on button{background:var(--surface);color:var(--sub);border:1px solid var(--line)}
+.hs-evtoggle{display:flex;align-items:center;justify-content:space-between;width:100%;margin:14px 0 8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:13.5px;font-weight:700;color:var(--ink);cursor:pointer}
+.hs-evtoggle b{color:var(--accent);margin-left:4px}
+.hs-evtoggle i{font-style:normal;color:var(--sub)}
 .hs-who b{background:var(--accent-soft);color:var(--accent);font-size:13px;border-radius:999px;padding:5px 10px}
 .hs-who .hs-undo{color:var(--accent);border-color:var(--accent)!important;font-weight:700}
 .hs-who .hs-undo:disabled{color:var(--faint);border-color:var(--line)!important}
