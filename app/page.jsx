@@ -513,7 +513,8 @@ export default function Page() {
   const [assistantPasswords, setAssistantPasswords] = useState(assistantPasswordSeed);
   const [inactiveAssistants, setInactiveAssistants] = useState([]);
   const [adminAssistants, setAdminAssistants] = useState([]); // 관리자 권한을 가진 조교 (자기 비밀번호로 관리자 화면 입장 + 관리자 알림)
-  const [adminViaTa, setAdminViaTa] = useState(false); // 관리자 조교로 로그인해서 관리자 화면이 열린 상태
+  const [adminViaTa, setAdminViaTa] = useState(false);
+  const [payName, setPayName] = useState(""); // 관리 → 조교별 정산에서 고른 조교 // 관리자 조교로 로그인해서 관리자 화면이 열린 상태
   const [baseSchedule, setBaseSchedule] = useState(defaultBaseSchedule);
   const [enabledWeekdays, setEnabledWeekdays] = useState(() => {
     const s = new Set([0, 6]);
@@ -3182,47 +3183,58 @@ export default function Page() {
     </div>
   );
 
-  const settlementViewer = () => (
-    <div className="hs-form">
-      {activeAssistants
-        .filter((n) => n !== NO_PERSON)
-        .map((n) => {
-          const items = (allowances[n] || []).filter((a) => a.month === monthKey);
-          const s = assistantMonthlyStats[n] || { total: 0, present: 0 };
-          return (
-            <div key={n} className="hs-base etc">
-              <div className="hs-row-between">
-                <b>{n}</b>
-                <span className="hs-meta">
-                  배정 {s.total} · 출근 체크 {s.present} · 기타 {items.length}건
-                </span>
-              </div>
-              {items.map((it) => (
-                <div key={it.id} className="hs-etcitem">
-                  <div>
-                    {it.desc}
-                    <div className="v">{allowanceValue(it)}</div>
+  const settlementViewer = () => {
+    // 이번 달 기록이 있는 퇴직 조교도 정산은 볼 수 있게
+    const names = assistants.filter(
+      (n) => n !== NO_PERSON && (!inactiveAssistants.includes(n) || (assistantMonthlyStats[n]?.total || 0) > 0 || (allowances[n] || []).some((a) => a.month === monthKey))
+    );
+    const n = names.includes(payName) ? payName : "";
+    const items = n ? (allowances[n] || []).filter((a) => a.month === monthKey) : [];
+    const st = n ? buildSettlement(n) : null;
+    return (
+      <div className="hs-form">
+        <select value={n} onChange={(e) => setPayName(e.target.value)} aria-label="정산 볼 조교">
+          <option value="">조교 선택</option>
+          {names.map((x) => (
+            <option key={x} value={x}>
+              {x}
+              {inactiveAssistants.includes(x) ? " (퇴직)" : ""}
+            </option>
+          ))}
+        </select>
+        {n && (
+          <>
+            {items.length > 0 && (
+              <div className="hs-etclist">
+                {items.map((it) => (
+                  <div key={it.id} className="hs-etcitem">
+                    <div>
+                      {it.desc}
+                      <div className="v">{allowanceValue(it)}</div>
+                    </div>
+                    <button type="button" onClick={() => removeAllowance(n, it.id)}>
+                      삭제
+                    </button>
                   </div>
-                  <button type="button" onClick={() => removeAllowance(n, it.id)}>
-                    삭제
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="hs-btn"
-                onClick={async () => {
-                  const ok = await copyText(buildSettlement(n).text);
-                  showToast(ok ? `${n} 정산 내역을 복사했어요` : "복사에 실패했어요");
-                }}
-              >
-                {n} 정산 내역 복사
-              </button>
-            </div>
-          );
-        })}
-    </div>
-  );
+                ))}
+              </div>
+            )}
+            <pre className="hs-settle">{st.text}</pre>
+            <button
+              type="button"
+              className="hs-btn primary"
+              onClick={async () => {
+                const ok = await copyText(st.text);
+                showToast(ok ? `${n} 정산 내역을 복사했어요` : "복사에 실패했어요");
+              }}
+            >
+              정산 내역 복사
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
 
   const adminSet = () => (
     <>
@@ -3567,15 +3579,6 @@ export default function Page() {
                             {n}
                           </option>
                         ))}
-                        {inactiveAssistants.length > 0 && (
-                          <optgroup label="퇴직 조교">
-                            {inactiveAssistants.map((n) => (
-                              <option key={n} value={n}>
-                                {n}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
                         {currentAssistant && !assistants.includes(currentAssistant) && <option value={currentAssistant}>{currentAssistant}</option>}
                       </select>
                     ) : (
