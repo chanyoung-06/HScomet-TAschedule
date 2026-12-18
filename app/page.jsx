@@ -968,11 +968,31 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, assistantUnlocked, viaAdmin, currentAssistant, adminAssistants, inactiveAssistants]);
 
+  // 관리자 조교가 지정돼 있으면 관리자 비밀번호로 열린 관리자 화면은 닫음
+  useEffect(() => {
+    if (!storageReady) return;
+    const hasAdminTA = adminAssistants.some((n) => assistants.includes(n) && !inactiveAssistants.includes(n));
+    if (hasAdminTA && adminUnlocked && !adminViaTa) {
+      setAdminUnlocked(false);
+      setAdminSessionPw("");
+      writeLocal(LOGIN_ADMIN_KEY, null);
+      if (viaAdmin) {
+        setAssistantUnlocked(false);
+        setCurrentAssistant("");
+        setViaAdmin(false);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageReady, adminAssistants, assistants, inactiveAssistants, adminUnlocked, adminViaTa]);
+
   const activeAssistants = useMemo(
     () => assistants.filter((n) => !inactiveAssistants.includes(n)),
     [assistants, inactiveAssistants]
   );
   const loginOptions = activeAssistants.filter((n) => n !== NO_PERSON);
+  // 관리자 조교가 한 명이라도 있으면 관리자 화면은 그 조교들만 (관리자 비밀번호 로그인은 막음)
+  const adminTAs = loginOptions.filter((n) => adminAssistants.includes(n));
+  const adminByTaOnly = adminTAs.length > 0;
   const effectiveLoginName = loginOptions.includes(loginName) ? loginName : loginOptions[0] || "";
 
   const isAdminRole = role === "admin";
@@ -1267,6 +1287,15 @@ export default function Page() {
       setAcademyUnlocked(true);
       setAcademySessionPw(loginPw);
       if (loginKeep) writeLocal(LOGIN_ACADEMY_KEY, { pw: loginPw });
+    } else if (isAdminRole && adminByTaOnly) {
+      // 관리자 조교: 자기 조교 비밀번호로 로그인 → 관리자 화면이 열림
+      const name = adminTAs.includes(loginName) ? loginName : adminTAs[0];
+      if (assistantPasswords[name] === undefined || loginPw !== assistantPasswords[name]) return setLoginErr("비밀번호가 맞지 않아요.");
+      setCurrentAssistant(name);
+      setAssistantUnlocked(true);
+      setViaAdmin(false);
+      setTaSessionPw(loginPw);
+      if (loginKeep) writeLocal(LOGIN_TA_KEY, { name, pw: loginPw });
     } else if (isAdminRole) {
       if (loginPw !== adminPassword) return setLoginErr("비밀번호가 맞지 않아요.");
       setAdminUnlocked(true);
@@ -1450,6 +1479,7 @@ export default function Page() {
   // 퇴직 처리: 목록에서만 숨기고 과거 출근 기록은 그대로 둔다
   const retireAssistant = (name) => {
     if (!name || name === NO_PERSON) return;
+    if (adminTAs.length <= 1 && adminTAs.includes(name)) return window.alert("마지막 관리자는 퇴직 처리할 수 없어요. 다른 조교를 먼저 관리자로 지정해 주세요.");
     const inBase = Object.values(baseSchedule).reduce(
       (acc, arr) => acc + (arr || []).reduce((a, l) => a + l.assistants.filter((n) => n === name).length, 0),
       0
@@ -2233,6 +2263,13 @@ export default function Page() {
       {!isAdminRole && !isAcademy && (
         <select value={effectiveLoginName} onChange={(e) => setLoginName(e.target.value)} aria-label="이름">
           {loginOptions.map((n) => (
+            <option key={n}>{n}</option>
+          ))}
+        </select>
+      )}
+      {isAdminRole && adminByTaOnly && (
+        <select value={adminTAs.includes(loginName) ? loginName : adminTAs[0]} onChange={(e) => setLoginName(e.target.value)} aria-label="이름">
+          {adminTAs.map((n) => (
             <option key={n}>{n}</option>
           ))}
         </select>
@@ -3153,6 +3190,7 @@ export default function Page() {
                 type="checkbox"
                 checked={adminAssistants.includes(n)}
                 onChange={(e) => {
+                  if (!e.target.checked && adminTAs.length <= 1 && adminTAs.includes(n)) return showToast("관리자는 최소 한 명 있어야 해요");
                   pushUndo(e.target.checked ? "관리자 지정" : "관리자 해제");
                   setAdminAssistants((prev) => (e.target.checked ? [...new Set([...prev, n])] : prev.filter((x) => x !== n)));
                 }}
@@ -3282,6 +3320,8 @@ export default function Page() {
         "pw",
         "비밀번호",
         <div className="hs-form">
+          {!adminByTaOnly && (
+            <>
           <div className="hs-pwsub">관리자 비밀번호</div>
           <input type="password" value={pwNew} onChange={(e) => setPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="new-password" />
           <input
@@ -3297,6 +3337,8 @@ export default function Page() {
           <button type="button" className="hs-btn primary" onClick={changeAdminPassword}>
             비밀번호 변경
           </button>
+            </>
+          )}
           <div className="hs-pwsub">학원 비밀번호</div>
           <p className="hs-meta">현재 비밀번호: {academyPassword}</p>
           <input type="text" value={acPwNew} onChange={(e) => setAcPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="off" />
