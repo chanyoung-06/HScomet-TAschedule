@@ -13,10 +13,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "혜성 코멧 학원 - 물리",
+  title: "혜성 물리 조교 일정",
   description: "혜성 코멧 학원 조교 출근 일정",
-  // 아이폰 홈 화면에 추가했을 때: 이름 "혜성 조교", 주소창 없이 앱처럼 열기
-  appleWebApp: { capable: true, title: "혜성 조교", statusBarStyle: "default" },
+  // 아이폰 홈 화면에 추가했을 때: 이름 "혜성 물리 조교 일정", 주소창 없이 앱처럼 열기
+  appleWebApp: { capable: true, title: "혜성 물리 조교 일정", statusBarStyle: "default" },
 };
 
 export default function RootLayout({

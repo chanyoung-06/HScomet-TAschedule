@@ -1,8 +1,8 @@
 // 홈 화면에 추가했을 때 앱처럼 열리게 하는 설정 (Next.js가 /manifest.webmanifest로 자동 제공)
 export default function manifest() {
   return {
-    name: "혜성 코멧 학원 - 물리",
-    short_name: "혜성 조교",
+    name: "혜성 물리 조교 일정",
+    short_name: "혜성 물리 조교 일정",
     description: "혜성 코멧 학원 조교 출근 일정",
     start_url: "/",
     scope: "/",
