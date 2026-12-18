@@ -512,6 +512,8 @@ export default function Page() {
   const [assistants, setAssistants] = useState(assistantSeed);
   const [assistantPasswords, setAssistantPasswords] = useState(assistantPasswordSeed);
   const [inactiveAssistants, setInactiveAssistants] = useState([]);
+  const [adminAssistants, setAdminAssistants] = useState([]); // 관리자 권한을 가진 조교 (자기 비밀번호로 관리자 화면 입장 + 관리자 알림)
+  const [adminViaTa, setAdminViaTa] = useState(false); // 관리자 조교로 로그인해서 관리자 화면이 열린 상태
   const [baseSchedule, setBaseSchedule] = useState(defaultBaseSchedule);
   const [enabledWeekdays, setEnabledWeekdays] = useState(() => {
     const s = new Set([0, 6]);
@@ -593,6 +595,7 @@ export default function Page() {
   const pushLatestRef = useRef(null);
   const pushTimerRef = useRef(null);
   const pushActorRef = useRef({ role: "assistant", name: "" });
+  const adminAssistantsRef = useRef([]);
   const [pushState, setPushState] = useState("unknown"); // unknown | unsupported | needs-install | off | on | denied | busy
   const toastTimer = useRef(null);
 
@@ -607,6 +610,7 @@ export default function Page() {
     assistants,
     assistantPasswords,
     inactiveAssistants,
+    adminAssistants,
     baseSchedule,
     enabledWeekdays,
     lessons,
@@ -622,6 +626,7 @@ export default function Page() {
     if (data.assistants) setAssistants(data.assistants);
     if (data.assistantPasswords) setAssistantPasswords(data.assistantPasswords);
     if (data.inactiveAssistants) setInactiveAssistants(data.inactiveAssistants);
+    setAdminAssistants(Array.isArray(data.adminAssistants) ? data.adminAssistants : []);
     if (data.baseSchedule) {
       const normalized = normalizeBaseSchedule(data.baseSchedule);
       setBaseSchedule(normalized);
@@ -730,7 +735,7 @@ export default function Page() {
     }, 400);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageReady, assistants, assistantPasswords, inactiveAssistants, baseSchedule, enabledWeekdays, lessons, allowances, events, rates, adminPassword, academyPassword]);
+  }, [storageReady, assistants, assistantPasswords, inactiveAssistants, adminAssistants, baseSchedule, enabledWeekdays, lessons, allowances, events, rates, adminPassword, academyPassword]);
 
   // ── 푸시: 수업 변경을 모아서(2.5초) 받을 사람에게 알림 ──
   const flushPush = () => {
@@ -740,7 +745,19 @@ export default function Page() {
     const latest = pushLatestRef.current;
     if (!base || !latest || base === latest) return;
     pushBaseRef.current = latest;
-    const items = diffLessonsForPush(base, latest, pushActorRef.current, dateKey(new Date()));
+    const actor = pushActorRef.current;
+    const raw = diffLessonsForPush(base, latest, actor, dateKey(new Date()));
+    // 관리자 알림은 관리자 조교들에게도 (본인 제외)
+    const items = raw.flatMap((it) =>
+      it.role !== "admin"
+        ? [it]
+        : [
+            it,
+            ...adminAssistantsRef.current
+              .filter((n) => !(actor.role === "assistant" && actor.name === n))
+              .map((n) => ({ ...it, role: "assistant", name: n })),
+          ]
+    );
     if (!items.length) return;
     fetch("/api/push/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }), keepalive: true }).catch(
       () => {}
@@ -914,7 +931,7 @@ export default function Page() {
       writeLocal(LOGIN_TA_KEY, null);
       showToast("비밀번호가 바뀌었어요. 다시 로그인해 주세요");
     }
-    if (adminUnlocked && adminPassword !== adminSessionPw) {
+    if (adminUnlocked && !adminViaTa && adminPassword !== adminSessionPw) {
       setAdminUnlocked(false);
       setAdminSessionPw("");
       writeLocal(LOGIN_ADMIN_KEY, null);
@@ -934,6 +951,20 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, assistantPasswords, adminPassword, academyPassword, assistantUnlocked, adminUnlocked, academyUnlocked, currentAssistant, viaAdmin]);
 
+  // 관리자 조교: 자기 이름으로 로그인하면 관리자 화면도 열림 / 권한이 빠지면 닫힘
+  useEffect(() => {
+    if (!storageReady) return;
+    const taAdmin = assistantUnlocked && !viaAdmin && !!currentAssistant && adminAssistants.includes(currentAssistant) && !inactiveAssistants.includes(currentAssistant);
+    if (taAdmin && !adminUnlocked) {
+      setAdminUnlocked(true);
+      setAdminViaTa(true);
+    } else if (adminViaTa && !taAdmin && !viaAdmin) {
+      setAdminUnlocked(false);
+      setAdminViaTa(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageReady, assistantUnlocked, viaAdmin, currentAssistant, adminAssistants, inactiveAssistants]);
+
   const activeAssistants = useMemo(
     () => assistants.filter((n) => !inactiveAssistants.includes(n)),
     [assistants, inactiveAssistants]
@@ -943,7 +974,8 @@ export default function Page() {
 
   const isAdminRole = role === "admin";
   const isAcademy = role === "academy";
-  pushActorRef.current = isAdminRole || viaAdmin ? { role: "admin" } : { role: "assistant", name: currentAssistant };
+  pushActorRef.current = isAdminRole || viaAdmin ? { role: "admin", name: currentAssistant } : { role: "assistant", name: currentAssistant };
+  adminAssistantsRef.current = adminAssistants.filter((n) => !inactiveAssistants.includes(n));
   const academyAuthed = academyUnlocked || adminUnlocked; // 관리자 로그인 중이면 학원 화면도 바로 입장
   const authed = isAcademy ? academyAuthed : isAdminRole ? adminUnlocked : assistantUnlocked;
   const monthPrefix = `${year}-${pad(month)}-`;
@@ -1258,7 +1290,14 @@ export default function Page() {
     } else if (isAdminRole) {
       setAdminUnlocked(false);
       writeLocal(LOGIN_ADMIN_KEY, null);
-      if (viaAdmin) {
+      if (adminViaTa) {
+        // 관리자 조교는 조교 로그인으로 들어온 것이라 같이 로그아웃
+        setAdminViaTa(false);
+        setAssistantUnlocked(false);
+        setCurrentAssistant("");
+        setViaAdmin(false);
+        writeLocal(LOGIN_TA_KEY, null);
+      } else if (viaAdmin) {
         setAssistantUnlocked(false);
         setCurrentAssistant("");
         setViaAdmin(false);
@@ -3103,6 +3142,17 @@ export default function Page() {
                 퇴직
               </button>
             </div>
+            <label className={`hs-adminflag ${adminAssistants.includes(n) ? "on" : ""}`}>
+              <input
+                type="checkbox"
+                checked={adminAssistants.includes(n)}
+                onChange={(e) => {
+                  pushUndo(e.target.checked ? "관리자 지정" : "관리자 해제");
+                  setAdminAssistants((prev) => (e.target.checked ? [...new Set([...prev, n])] : prev.filter((x) => x !== n)));
+                }}
+              />
+              관리자
+            </label>
             <div className="hs-personrates">
               <label>
                 수업 시급
@@ -3852,6 +3902,9 @@ const CSS = `
 .hs-personrates{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .hs-personrates label{font-size:12px;color:var(--sub);display:flex;flex-direction:column;gap:4px}
 .hs-personrates input{padding:7px 8px;font-size:13px}
+.hs-adminflag{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;font-weight:700;color:var(--sub);cursor:pointer}
+.hs-adminflag.on{color:var(--accent)}
+.hs-adminflag input{accent-color:var(--accent);margin:0}
 .hs-person{display:grid;grid-template-columns:64px 1fr auto;gap:8px;align-items:center}
 .hs-person input{padding:7px 8px;font-size:13px}
 .hs-person button{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;color:var(--sub)}
