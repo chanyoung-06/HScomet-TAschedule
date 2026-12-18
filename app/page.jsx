@@ -3235,66 +3235,12 @@ export default function Page() {
         </button>
         <p className="hs-meta">저장 상태: {saveStatus}</p>
       </div>
+      <div className="hs-group">일정</div>
       {section("add", "수업 추가", addLessonForm())}
       {section("event", "일정 추가", addEventForm())}
       {section("base", "기본 일정 (요일별)", baseEditor())}
-      {section("people", "조교 관리 · 비밀번호 · 시급", assistantManager())}
-      {section(
-        "adminpw",
-        "관리자 비밀번호",
-        <div className="hs-form">
-          <input type="password" value={pwNew} onChange={(e) => setPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="new-password" />
-          <input
-            type="password"
-            value={pwConfirm}
-            onChange={(e) => setPwConfirm(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") changeAdminPassword();
-            }}
-            placeholder="새 비밀번호 확인"
-            autoComplete="new-password"
-          />
-          <button type="button" className="hs-btn primary" onClick={changeAdminPassword}>
-            비밀번호 변경
-          </button>
-        </div>
-      )}
-      {section("push", "알림 (이 기기)", <div className="hs-form">{pushControl()}</div>)}
-      {section(
-        "acpw",
-        "학원 비밀번호",
-        <div className="hs-form">
-          <p className="hs-meta">현재 비밀번호: {academyPassword}</p>
-          <input type="text" value={acPwNew} onChange={(e) => setAcPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="off" />
-          <input
-            type="text"
-            value={acPwConfirm}
-            onChange={(e) => setAcPwConfirm(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") changeAcademyPassword();
-            }}
-            placeholder="새 비밀번호 확인"
-            autoComplete="off"
-          />
-          <button type="button" className="hs-btn primary" onClick={changeAcademyPassword}>
-            비밀번호 변경
-          </button>
-        </div>
-      )}
-      {section(
-        "bulk",
-        "출근 일괄 처리",
-        <div className="hs-form">
-          <label className="hs-field">
-            이 날짜까지의 수업
-            <input type="date" value={bulkUntil} onChange={(e) => setBulkUntil(e.target.value)} />
-          </label>
-          <p className="hs-meta">체크 안 된 {countBulkTargets(bulkUntil)}건 · 결근 체크는 그대로 둬요</p>
-          <button type="button" className="hs-btn primary" onClick={bulkMarkPresent}>
-            모두 출근 처리
-          </button>
-        </div>
-      )}
+      <div className="hs-group">조교 · 정산</div>
+      {section("people", "조교 관리 · 시급 · 관리자 지정", assistantManager())}
       {section("pay", "조교별 정산 · 기타수당", settlementViewer())}
       {section(
         "export",
@@ -3314,6 +3260,45 @@ export default function Page() {
           </button>
         </div>
       )}
+      <div className="hs-group">설정</div>
+      {section(
+        "pw",
+        "비밀번호",
+        <div className="hs-form">
+          <div className="hs-pwsub">관리자 비밀번호</div>
+          <input type="password" value={pwNew} onChange={(e) => setPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="new-password" />
+          <input
+            type="password"
+            value={pwConfirm}
+            onChange={(e) => setPwConfirm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") changeAdminPassword();
+            }}
+            placeholder="새 비밀번호 확인"
+            autoComplete="new-password"
+          />
+          <button type="button" className="hs-btn primary" onClick={changeAdminPassword}>
+            비밀번호 변경
+          </button>
+          <div className="hs-pwsub">학원 비밀번호</div>
+          <p className="hs-meta">현재 비밀번호: {academyPassword}</p>
+          <input type="text" value={acPwNew} onChange={(e) => setAcPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="off" />
+          <input
+            type="text"
+            value={acPwConfirm}
+            onChange={(e) => setAcPwConfirm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") changeAcademyPassword();
+            }}
+            placeholder="새 비밀번호 확인"
+            autoComplete="off"
+          />
+          <button type="button" className="hs-btn primary" onClick={changeAcademyPassword}>
+            비밀번호 변경
+          </button>
+        </div>
+      )}
+      {section("push", "알림 (이 기기)", <div className="hs-form">{pushControl()}</div>)}
     </>
   );
 
@@ -3902,6 +3887,10 @@ const CSS = `
 .hs-personrates{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .hs-personrates label{font-size:12px;color:var(--sub);display:flex;flex-direction:column;gap:4px}
 .hs-personrates input{padding:7px 8px;font-size:13px}
+.hs-group{margin:18px 4px 8px;font-size:12.5px;font-weight:800;letter-spacing:.02em;color:var(--sub)}
+.hs-group:first-of-type{margin-top:6px}
+.hs-pwsub{font-size:13px;font-weight:800;color:var(--ink);margin-top:6px}
+.hs-pwsub:not(:first-child){margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .hs-adminflag{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;font-weight:700;color:var(--sub);cursor:pointer}
 .hs-adminflag.on{color:var(--accent)}
 .hs-adminflag input{accent-color:var(--accent);margin:0}
