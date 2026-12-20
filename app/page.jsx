@@ -445,12 +445,20 @@ function timeLabel(v) {
   return `${h < 12 ? "오전" : "오후"} ${h % 12 || 12}:${m[2]}`;
 }
 function TimePicker({ value, onChange, label, presets }) {
+  const hasPresets = !!(presets && presets.length);
+  const inPresets = hasPresets && presets.includes(value);
+  const [other, setOther] = useState(false);
   const [txt, setTxt] = useState(value || "");
   const [bad, setBad] = useState(false);
   useEffect(() => {
     setTxt(value || "");
     setBad(false);
   }, [value]);
+  const showInput = !hasPresets || other || !inPresets;
+  const inputRef = useRef(null);
+  useEffect(() => {
+    if (other && inputRef.current) inputRef.current.focus();
+  }, [other]);
   const commit = (raw) => {
     const t = parseTimeDigits(raw);
     if (t) {
@@ -462,41 +470,56 @@ function TimePicker({ value, onChange, label, presets }) {
   };
   return (
     <div className="hs-tp" role="group" aria-label={label}>
-      <div className="hs-tp-row">
-        <input
-          type="text"
-          inputMode="numeric"
-          className={bad ? "bad" : ""}
-          value={txt}
-          placeholder="예: 1930"
-          aria-label={`${label} 시간`}
-          onFocus={(e) => e.target.select()}
-          onChange={(e) => {
-            const raw = e.target.value;
-            setTxt(raw);
-            setBad(false);
-            if (raw.replace(/\D/g, "").length === 4) commit(raw);
-          }}
-          onBlur={(e) => commit(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              commit(e.currentTarget.value);
-              e.currentTarget.blur();
-            }
-          }}
-        />
-        <span className="hs-tp-label">{bad ? "다시 입력" : timeLabel(parseTimeDigits(txt) || value)}</span>
-      </div>
-      {presets && presets.length > 0 && (
+      {hasPresets && (
         <div className="hs-tp-chips">
           {presets.map((t) => (
-            <button key={t} type="button" className={t === value ? "on" : ""} onClick={() => commit(t)}>
+            <button
+              key={t}
+              type="button"
+              className={!other && t === value ? "on" : ""}
+              onClick={() => {
+                setOther(false);
+                if (t !== value) onChange(t);
+              }}
+            >
               {t}
             </button>
           ))}
+          <button type="button" className={showInput ? "on" : ""} onClick={() => setOther(true)}>
+            기타
+          </button>
         </div>
       )}
+      {showInput && (
+        <div className="hs-tp-row">
+          <input
+            type="text"
+            inputMode="numeric"
+            ref={inputRef}
+            className={bad ? "bad" : ""}
+            value={txt}
+            placeholder="숫자만 (예: 1930)"
+            aria-label={`${label} 시간`}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setTxt(raw);
+              setBad(false);
+              if (raw.replace(/\D/g, "").length === 4) commit(raw);
+            }}
+            onBlur={(e) => commit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                commit(e.currentTarget.value);
+                e.currentTarget.blur();
+              }
+            }}
+          />
+          <span className="hs-tp-label">{bad ? "다시 입력" : timeLabel(parseTimeDigits(txt) || value)}</span>
+        </div>
+      )}
+      {hasPresets && !showInput && <span className="hs-tp-label">{timeLabel(value)}</span>}
     </div>
   );
 }
@@ -1035,11 +1058,17 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, adminAssistants, assistants, inactiveAssistants, adminUnlocked, adminViaTa]);
 
-  // 자주 쓰는 시작 시간 (기본 일정에 있는 시작 시간들)
-  const startPresets = useMemo(() => {
-    const set = new Set();
-    Object.values(baseSchedule || {}).forEach((arr) => (arr || []).forEach((l) => l.start && set.add(l.start)));
-    return [...set].sort().slice(0, 8);
+  // 자주 쓰는 시작·종료 시간 (기본 일정에 있는 시간들)
+  const { startPresets, endPresets } = useMemo(() => {
+    const st = new Set();
+    const en = new Set();
+    Object.values(baseSchedule || {}).forEach((arr) =>
+      (arr || []).forEach((l) => {
+        if (l.start) st.add(l.start);
+        if (l.end) en.add(l.end);
+      })
+    );
+    return { startPresets: [...st].sort().slice(0, 7), endPresets: [...en].sort().slice(0, 7) };
   }, [baseSchedule]);
   const activeAssistants = useMemo(
     () => assistants.filter((n) => !inactiveAssistants.includes(n)),
@@ -2230,7 +2259,7 @@ export default function Page() {
             <span>시작</span>
             <TimePicker label="시작" presets={startPresets} value={lessonEdit.start} onChange={(v) => setLessonEdit({ ...lessonEdit, start: v, end: addHoursToTime(v, 3) || lessonEdit.end })} />
             <span>종료</span>
-            <TimePicker label="종료" value={lessonEdit.end} onChange={(v) => setLessonEdit({ ...lessonEdit, end: v })} />
+            <TimePicker label="종료" presets={endPresets} value={lessonEdit.end} onChange={(v) => setLessonEdit({ ...lessonEdit, end: v })} />
           </div>
           <div className="hs-grid2">
             <button type="button" className="hs-btn" onClick={() => setLessonEdit(null)}>
@@ -3063,7 +3092,7 @@ export default function Page() {
           <span>시작</span>
           <TimePicker label="시작" presets={startPresets} value={extra.start} onChange={(v) => setExtra({ ...extra, start: v, end: addHoursToTime(v, 3) || extra.end })} />
           <span>종료</span>
-          <TimePicker label="종료" value={extra.end} onChange={(v) => setExtra({ ...extra, end: v })} />
+          <TimePicker label="종료" presets={endPresets} value={extra.end} onChange={(v) => setExtra({ ...extra, end: v })} />
         </div>
       </div>
       <select
