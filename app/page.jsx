@@ -419,34 +419,84 @@ function withCommas(v) {
 
 // 금액 입력칸: 칠 때마다 쉼표가 붙고, 칸을 벗어나거나 Enter 때 숫자만 저장
 // 시간 선택: 오전/오후 · 시 · 분
-function TimePicker({ value, onChange, label }) {
-  const [hRaw, mRaw] = String(value || "00:00").split(":").map((x) => parseInt(x, 10) || 0);
-  const pm = hRaw >= 12;
-  const h12 = hRaw % 12 || 12;
-  const mins = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
-  if (!mins.includes(mRaw)) mins.push(mRaw);
-  mins.sort((a, b) => a - b);
-  const set = (np, nh, nm) => onChange(`${pad((nh % 12) + (np ? 12 : 0))}:${pad(nm)}`);
+// 시간 입력: 숫자만 치면 됨 (930 → 9:30, 1930 → 19:30, 7 → 오후 7:00). 1~8시는 오후로 봄 (0830처럼 0을 붙이면 오전)
+function parseTimeDigits(raw) {
+  const d = String(raw || "").replace(/\D/g, "").slice(0, 4);
+  if (!d) return null;
+  let h, m;
+  if (d.length <= 2) {
+    h = Number(d);
+    m = 0;
+  } else if (d.length === 3) {
+    h = Number(d[0]);
+    m = Number(d.slice(1));
+  } else {
+    h = Number(d.slice(0, 2));
+    m = Number(d.slice(2));
+  }
+  if (h > 23 || m > 59) return null;
+  if (h >= 1 && h <= 8 && d[0] !== "0") h += 12;
+  return `${pad(h)}:${pad(m)}`;
+}
+function timeLabel(v) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(v || "");
+  if (!m) return "";
+  const h = Number(m[1]);
+  return `${h < 12 ? "오전" : "오후"} ${h % 12 || 12}:${m[2]}`;
+}
+function TimePicker({ value, onChange, label, presets }) {
+  const [txt, setTxt] = useState(value || "");
+  const [bad, setBad] = useState(false);
+  useEffect(() => {
+    setTxt(value || "");
+    setBad(false);
+  }, [value]);
+  const commit = (raw) => {
+    const t = parseTimeDigits(raw);
+    if (t) {
+      setBad(false);
+      setTxt(t);
+      if (t !== value) onChange(t);
+    } else if (String(raw).trim()) setBad(true);
+    else setTxt(value || "");
+  };
   return (
     <div className="hs-tp" role="group" aria-label={label}>
-      <select value={pm ? "pm" : "am"} onChange={(e) => set(e.target.value === "pm", h12, mRaw)} aria-label={`${label} 오전/오후`}>
-        <option value="am">오전</option>
-        <option value="pm">오후</option>
-      </select>
-      <select value={h12} onChange={(e) => set(pm, Number(e.target.value), mRaw)} aria-label={`${label} 시`}>
-        {[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h) => (
-          <option key={h} value={h}>
-            {h}시
-          </option>
-        ))}
-      </select>
-      <select value={mRaw} onChange={(e) => set(pm, h12, Number(e.target.value))} aria-label={`${label} 분`}>
-        {mins.map((m) => (
-          <option key={m} value={m}>
-            {pad(m)}분
-          </option>
-        ))}
-      </select>
+      <div className="hs-tp-row">
+        <input
+          type="text"
+          inputMode="numeric"
+          className={bad ? "bad" : ""}
+          value={txt}
+          placeholder="예: 1930"
+          aria-label={`${label} 시간`}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setTxt(raw);
+            setBad(false);
+            if (raw.replace(/\D/g, "").length === 4) commit(raw);
+          }}
+          onBlur={(e) => commit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              commit(e.currentTarget.value);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+        <span className="hs-tp-label">{bad ? "다시 입력" : timeLabel(parseTimeDigits(txt) || value)}</span>
+      </div>
+      {presets && presets.length > 0 && (
+        <div className="hs-tp-chips">
+          {presets.map((t) => (
+            <button key={t} type="button" className={t === value ? "on" : ""} onClick={() => commit(t)}>
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -985,6 +1035,12 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, adminAssistants, assistants, inactiveAssistants, adminUnlocked, adminViaTa]);
 
+  // 자주 쓰는 시작 시간 (기본 일정에 있는 시작 시간들)
+  const startPresets = useMemo(() => {
+    const set = new Set();
+    Object.values(baseSchedule || {}).forEach((arr) => (arr || []).forEach((l) => l.start && set.add(l.start)));
+    return [...set].sort().slice(0, 8);
+  }, [baseSchedule]);
   const activeAssistants = useMemo(
     () => assistants.filter((n) => !inactiveAssistants.includes(n)),
     [assistants, inactiveAssistants]
@@ -1734,7 +1790,7 @@ export default function Page() {
     pushUndo("기본 일정 수정");
     setBaseSchedule((prev) => ({
       ...prev,
-      [dayNum]: (prev[dayNum] || []).map((l) => (l.id === id ? { ...l, [field]: value } : l)),
+      [dayNum]: (prev[dayNum] || []).map((l) => (l.id === id ? (typeof field === "object" ? { ...l, ...field } : { ...l, [field]: value }) : l)),
     }));
   };
   const updateBaseAssistant = (dayNum, id, index, value) => {
@@ -2172,7 +2228,7 @@ export default function Page() {
           <input type="date" value={lessonEdit.date} onChange={(ev) => setLessonEdit({ ...lessonEdit, date: ev.target.value })} aria-label="날짜" />
           <div className="hs-when-tp">
             <span>시작</span>
-            <TimePicker label="시작" value={lessonEdit.start} onChange={(v) => setLessonEdit({ ...lessonEdit, start: v, end: addHoursToTime(v, 3) || lessonEdit.end })} />
+            <TimePicker label="시작" presets={startPresets} value={lessonEdit.start} onChange={(v) => setLessonEdit({ ...lessonEdit, start: v, end: addHoursToTime(v, 3) || lessonEdit.end })} />
             <span>종료</span>
             <TimePicker label="종료" value={lessonEdit.end} onChange={(v) => setLessonEdit({ ...lessonEdit, end: v })} />
           </div>
@@ -3005,7 +3061,7 @@ export default function Page() {
         <input type="date" value={extra.date} onChange={(e) => setExtra({ ...extra, date: e.target.value })} aria-label="날짜" />
         <div className="hs-when-tp">
           <span>시작</span>
-          <TimePicker label="시작" value={extra.start} onChange={(v) => setExtra({ ...extra, start: v, end: addHoursToTime(v, 3) || extra.end })} />
+          <TimePicker label="시작" presets={startPresets} value={extra.start} onChange={(v) => setExtra({ ...extra, start: v, end: addHoursToTime(v, 3) || extra.end })} />
           <span>종료</span>
           <TimePicker label="종료" value={extra.end} onChange={(v) => setExtra({ ...extra, end: v })} />
         </div>
@@ -3124,8 +3180,8 @@ export default function Page() {
             <div key={l.id} className="hs-base-item">
               <TextInput value={l.title} onCommit={(v) => updateBaseLesson(dayNum, l.id, "title", v)} />
               <div className="hs-grid2">
-                <input type="time" value={l.start} onChange={(e) => updateBaseLesson(dayNum, l.id, "start", e.target.value)} />
-                <input type="time" value={l.end} onChange={(e) => updateBaseLesson(dayNum, l.id, "end", e.target.value)} />
+                <TimePicker label="시작" value={l.start} onChange={(v) => updateBaseLesson(dayNum, l.id, { start: v, end: addHoursToTime(v, 3) || l.end })} />
+                <TimePicker label="종료" value={l.end} onChange={(v) => updateBaseLesson(dayNum, l.id, "end", v)} />
               </div>
               <div className="hs-edit">
                 {l.assistants.map((name, index) => (
@@ -3830,8 +3886,14 @@ const CSS = `
 .hs-ledit{margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .hs-when-tp{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 10px}
 .hs-when-tp > span{font-size:13px;font-weight:700;color:var(--sub)}
-.hs-tp{display:flex;gap:6px;min-width:0}
-.hs-tp select{flex:1;min-width:0;padding:9px 6px;font-size:13px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit}
+.hs-tp{display:flex;flex-direction:column;gap:6px;min-width:0}
+.hs-tp-row{display:flex;align-items:center;gap:8px;min-width:0}
+.hs-tp-row input{width:auto!important;flex:1 1 0;min-width:0;padding:9px 10px;font-size:15px;font-weight:700;text-align:center;letter-spacing:.02em;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit}
+.hs-tp-row input.bad{border-color:#e5484d}
+.hs-tp-label{font-size:12px;color:var(--sub);white-space:nowrap}
+.hs-tp-chips{display:flex;flex-wrap:wrap;gap:5px}
+.hs-tp-chips button{padding:5px 9px;font-size:12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font-family:inherit;cursor:pointer}
+.hs-tp-chips button.on{background:var(--accent);border-color:transparent;color:var(--accent-ink)}
 .hs-act{margin-top:6px;width:100%;border:1px solid var(--line)!important;background:var(--surface)!important;border-radius:10px;padding:8px;font-size:13px;font-weight:600;color:var(--sub)}
 .hs-act.pending{color:var(--swap);border-color:var(--swap-line)!important;background:var(--swap-bg)!important}
 .sat{--c:var(--sat);--cb:var(--sat-bg)} .sun{--c:var(--sun);--cb:var(--sun-bg)}
