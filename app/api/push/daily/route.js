@@ -1,6 +1,6 @@
 import { db, sendToSubjects } from "@/lib/push";
 
-// 매일 밤(vercel.json의 cron) 실행: 내일 출근 알림 + 오늘 출근 체크 안 한 수업 알림
+// 매일 밤(vercel.json의 cron) 실행: 내일 출근 알림 + 오늘 출근 체크 안 한 수업 알림 + 정산 미제출 알림(말일, 다음 달 8일)
 const NO_PERSON = "인원 없음";
 const DAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const kst = (offsetDays = 0) => {
@@ -41,6 +41,17 @@ export async function GET(request) {
     if (v.unchecked.length)
       items.push({ role: "assistant", name: n, title: "출근 체크를 안 한 수업이 있어요", body: `${md(today)} ${v.unchecked.join(", ")}` });
   });
+  // 정산: 말일에는 이번 달, 8일에는 지난달 미제출자에게
+  const settleMonth = tomorrow.endsWith("-01") ? today.slice(0, 7) : today.endsWith("-08") ? kst(-10).slice(0, 7) : "";
+  if (settleMonth) {
+    const done = st.settleSubs?.[settleMonth] || {};
+    const names = new Set(lessons.filter((l) => String(l.date).startsWith(settleMonth)).flatMap((l) => l.assistants || []));
+    Object.entries(st.allowances || {}).forEach(([n, arr]) => (arr || []).some((a) => a.month === settleMonth) && names.add(n));
+    names.forEach((n) => {
+      if (!n || n === NO_PERSON || inactive.has(n) || done[n]) return;
+      items.push({ role: "assistant", name: n, title: `${Number(settleMonth.slice(5))}월 정산 제출 요청`, body: "정산 탭에서 확인 후 9일까지 제출" });
+    });
+  }
   const r = items.length ? await sendToSubjects(items) : { sent: 0 };
   return Response.json({ today, tomorrow, notifications: items.length, ...r });
 }

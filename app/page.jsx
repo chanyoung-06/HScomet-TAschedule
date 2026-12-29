@@ -1,14 +1,13 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 
 const STORAGE_KEY = "hscomet-ta-schedule-v2";
 const LOGIN_TA_KEY = "hscomet-login-ta"; // 이 기기에서 로그인 유지 (조교)
 const LOGIN_ADMIN_KEY = "hscomet-login-admin"; // 이 기기에서 로그인 유지 (관리자)
 const LOGIN_ACADEMY_KEY = "hscomet-login-academy"; // 이 기기에서 로그인 유지 (학원)
-const ACADEMY_PASSWORD = "hscomet101"; // 학원 화면 처음 비밀번호 (관리 → 학원 비밀번호에서 변경 가능, DB에 저장)
-const ADMIN_PASSWORD = "hscomet102"; // 처음 기본값 (관리 → 관리자 비밀번호에서 변경 가능, DB에 저장)
 const SUPABASE_STATE_ID = "main";
 const SUPABASE_URL_FALLBACK = "https://msdikmalqkhmkwqzbpkm.supabase.co";
 const SUPABASE_ANON_KEY_FALLBACK = "sb_publishable_TmBNhYVTTgcsaeGavMkgeQ_QbIAmlTM";
@@ -67,13 +66,6 @@ function normalizeBaseSchedule(input) {
 }
 
 const assistantSeed = ["강지후", "송은호", "정율제", "이찬영", NO_PERSON];
-const assistantPasswordSeed = {
-  강지후: "hscomet102",
-  송은호: "hscomet102",
-  정율제: "hscomet102",
-  이찬영: "hscomet102",
-};
-const DEFAULT_ASSISTANT_PASSWORD = "hscomet102";
 const HOURS_PER_CLASS = 3; // 수업 1회 = 3시간 (정산 계산 기준)
 
 // 월화수목금토일 순 정렬용 (월=0 → 일=6)
@@ -149,6 +141,43 @@ function moneyText(x) {
 }
 const LATE_OPTIONS = Array.from({ length: 17 }, (_, i) => (i + 1) * 10); // 10~170분
 
+// ── 비밀번호 확인·변경은 DB 함수로만 (supabase/01_auth.sql). 비밀번호 목록은 브라우저로 내려오지 않음 ──
+async function authRpc(fn, args) {
+  if (!supabase) return { ok: false, reason: "net" };
+  try {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error) throw error;
+    return data || { ok: false, reason: "net" };
+  } catch (e) {
+    console.error("비밀번호 확인 실패", fn, e?.message || e);
+    return { ok: false, reason: "net" };
+  }
+}
+function authMessage(j) {
+  if (j.reason === "bad") return `비밀번호 불일치 (남은 횟수 ${j.left}회)`;
+  if (j.reason === "locked") return `로그인 잠금 · ${j.minutes}분 후 재시도`;
+  if (j.reason === "short") return "비밀번호는 4자 이상";
+  if (j.reason === "none") return "비밀번호 미설정 · 관리자 문의";
+  if (j.reason === "last") return "관리자 최소 1명 필요";
+  if (j.reason === "denied") return "권한 없음";
+  return "서버 연결 실패 · 잠시 후 재시도";
+}
+
+// ── 대타 모집 ──
+const minOf = (t) => {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+};
+// 같은 날 시간이 겹치는 다른 수업에 배정돼 있는지
+const isBusy = (name, l, lessons) =>
+  lessons.some((x) => x.id !== l.id && x.date === l.date && x.assistants.includes(name) && minOf(x.start) < minOf(l.end) && minOf(l.start) < minOf(x.end));
+const isOff = (name, l) => (l.unavail || []).includes(name);
+// 대타를 물어볼 조교: 이 수업 배정·겹치는 수업·불가 표시가 없는 사람
+const swapCandidates = (l, requester, lessons, pool) =>
+  pool.filter((n) => n && n !== NO_PERSON && n !== requester && !l.assistants.includes(n) && !isOff(n, l) && !isBusy(n, l, lessons));
+const swapAnswers = (l, requester) => l.swapInfo?.[requester]?.ans || {};
+const dropKey = (obj, key) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => k !== key));
+
 function pad(n) {
   return String(n).padStart(2, "0");
 }
@@ -172,7 +201,7 @@ function urlB64ToUint8Array(base64String) {
 }
 // 이전/현재 수업 목록을 비교해 받을 사람별 알림 문장을 만든다.
 // actor: { role: "admin" } | { role: "assistant", name } — 본인이 한 일은 본인에게 알리지 않음
-function diffLessonsForPush(prev, cur, actor, today) {
+function diffLessonsForPush(prev, cur, actor, today, pool = []) {
   const out = new Map(); // key → { role, name, kinds:Set, lines:[] }
   const add = (role, name, kind, line) => {
     if (role === "assistant" && (!name || name === NO_PERSON)) return;
@@ -197,7 +226,21 @@ function diffLessonsForPush(prev, cur, actor, today) {
     if (c.date < today && p.date < today) return;
     // 대타 요청 → 관리자
     const newReq = (c.swapRequests || []).filter((n) => !(p.swapRequests || []).includes(n));
-    newReq.forEach((n) => add("admin", "", "대타 요청", `대타 요청 · ${n} · ${label(c)}`));
+    newReq.forEach((n) => {
+      const cand = swapCandidates(c, n, cur || [], pool);
+      const why = c.swapInfo?.[n]?.why;
+      add("admin", "", "대타 요청", `대타 요청 · ${n} · ${label(c)}${why ? ` (${why})` : ""}${cand.length ? "" : " · 가능 인원 없음"}`);
+      cand.forEach((x) => add("assistant", x, "대타 모집", `대타 모집 · ${label(c)} (${n} 대신) · 가능 여부 응답 필요`));
+    });
+    // 대타 모집 응답 → 관리자
+    (c.swapRequests || []).filter((n) => !newReq.includes(n)).forEach((n) => {
+      const pAns = swapAnswers(p, n);
+      const cAns = swapAnswers(c, n);
+      const changed = Object.keys(cAns).filter((x) => cAns[x] !== pAns[x]);
+      changed.forEach((x) => add("admin", "", `대타 ${cAns[x] === "yes" ? "가능" : "불가능"}`, `응답 · ${x} · ${label(c)}`));
+      const cand = swapCandidates(c, n, cur || [], pool);
+      if (changed.length && cand.length && cand.every((x) => cAns[x] === "no")) add("admin", "", "가능 인원 없음", `가능 인원 없음 · ${label(c)}`);
+    });
     // 대타 승인 → 요청한 조교, 대신 가는 조교
     const ph = p.swapHistory || [];
     const newHist = (c.swapHistory || []).slice(ph.length);
@@ -216,7 +259,7 @@ function diffLessonsForPush(prev, cur, actor, today) {
     if (actor.role === "admin" && !newHist.length) {
       (p.swapRequests || [])
         .filter((n) => !(c.swapRequests || []).includes(n))
-        .forEach((n) => add("assistant", n, "대타 거절", `대타 요청 거절 · ${label(c)}`));
+        .forEach((n) => add("assistant", n, "대타 반려", `대타 요청 반려 · ${label(c)}`));
     }
     // 배정 변화
     const pa = real(p.assistants);
@@ -364,7 +407,7 @@ function writeLocal(key, value) {
   } catch {}
 }
 
-function AssistantSlot({ value, assistants, onChange, onRemove }) {
+function AssistantSlot({ value, assistants, onChange, onRemove, noteOf }) {
   return (
     <div className="hs-slot">
       <select value={value || NO_PERSON} onChange={(e) => onChange(e.target.value)}>
@@ -374,6 +417,7 @@ function AssistantSlot({ value, assistants, onChange, onRemove }) {
           .map((name) => (
             <option key={name} value={name}>
               {name}
+              {noteOf ? noteOf(name) : ""}
             </option>
           ))}
         {value && value !== NO_PERSON && !assistants.includes(value) && <option value={value}>{value} (퇴직)</option>}
@@ -583,7 +627,6 @@ export default function Page() {
 
   // ── 공유 데이터 (DB 저장) ──
   const [assistants, setAssistants] = useState(assistantSeed);
-  const [assistantPasswords, setAssistantPasswords] = useState(assistantPasswordSeed);
   const [inactiveAssistants, setInactiveAssistants] = useState([]);
   const [adminAssistants, setAdminAssistants] = useState([]); // 관리자 권한을 가진 조교 (자기 비밀번호로 관리자 화면 입장 + 관리자 알림)
   const [adminViaTa, setAdminViaTa] = useState(false);
@@ -602,8 +645,8 @@ export default function Page() {
   const [allowances, setAllowances] = useState({}); // { 이름: [{id, month:"YYYY-MM", desc, hours | amount}] }
   const [events, setEvents] = useState([]); // 수업 아닌 일정 [{id, title, start:"YYYY-MM-DD", end, color}]
   const [rates, setRates] = useState({}); // { 이름: { cls: "35000", etc: "30000" } }
-  const [adminPassword, setAdminPassword] = useState(ADMIN_PASSWORD);
-  const [academyPassword, setAcademyPassword] = useState(ACADEMY_PASSWORD);
+  const [settleSubs, setSettleSubs] = useState({}); // 정산 제출 { "YYYY-MM": { 이름: "YYYY-MM-DD" } }
+  const [authRev, setAuthRev] = useState({}); // 비밀번호가 바뀐 시각 { "ta:이름": ms, academy: ms } — 다른 기기 로그아웃용 (비밀번호는 없음)
 
   // ── 이 기기 화면 상태 ──
   const [role, setRole] = useState("academy"); // academy(학원) | assistant(조교) | admin(관리자)
@@ -621,7 +664,17 @@ export default function Page() {
   const [assistantUnlocked, setAssistantUnlocked] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [academyUnlocked, setAcademyUnlocked] = useState(false);
-  const [academySessionPw, setAcademySessionPw] = useState(""); // 이 기기에서 학원 화면에 로그인할 때 쓴 비밀번호
+  const [academyPw, setAcademyPw] = useState(""); // 이 기기에서 학원 화면에 로그인할 때 쓴 비밀번호
+  const [cred, setCred] = useState(null); // 이 기기에서 로그인한 조교 { name, pw }
+  const [adminPw, setAdminPw] = useState(""); // 관리자 비밀번호로 로그인한 경우 (관리자 조교가 없을 때만)
+  const [authReady, setAuthReady] = useState(false); // 저장된 로그인 확인 끝
+  const [loginBusy, setLoginBusy] = useState(false);
+  const verifiedRef = useRef({}); // 이미 확인한 (로그인, authRev) 조합
+  const [authRows, setAuthRows] = useState(null); // 관리자 화면에서만 받아오는 비밀번호 목록
+  const [pwShow, setPwShow] = useState({});
+  const [pwEdit, setPwEdit] = useState(null); // { name, val }
+  const [sheet, setSheet] = useState(null); // 아래에서 올라오는 창 { type: "pw" | "swap", ... }
+  const [offMode, setOffMode] = useState(false); // 불가 수업 선택 중
   const [acPwNew, setAcPwNew] = useState("");
   const [acPwConfirm, setAcPwConfirm] = useState("");
   const [loginName, setLoginName] = useState("");
@@ -629,8 +682,6 @@ export default function Page() {
   const [loginKeep, setLoginKeep] = useState(true);
   const [loginErr, setLoginErr] = useState("");
   const [viaAdmin, setViaAdmin] = useState(false); // 관리자가 조교 화면을 보는 중
-  const [taSessionPw, setTaSessionPw] = useState(""); // 이 기기에서 조교가 로그인할 때 쓴 비밀번호
-  const [adminSessionPw, setAdminSessionPw] = useState(""); // 이 기기에서 관리자가 로그인할 때 쓴 비밀번호
   const [pwNew, setPwNew] = useState("");
   const [pwConfirm, setPwConfirm] = useState("");
   const [bulkUntil, setBulkUntil] = useState(() => {
@@ -665,13 +716,21 @@ export default function Page() {
   const [evForm, setEvForm] = useState({ title: "", start: todayKey, end: todayKey, color: "slate", allDay: true, startTime: "18:00", endTime: "19:00" });
   const [evEditId, setEvEditId] = useState(null); // 수정 중인 일정 id
   const [undoStack, setUndoStack] = useState([]);
-  const remoteUpdateRef = useRef(false);
+  // DB에서 받은 값을 적용할 때마다 +1. 이 값이 바뀐 렌더는 "내 변경"이 아니므로 다시 저장하거나 알림을 보내지 않음
+  const [remoteTick, setRemoteTick] = useState(0);
+  const savedTickRef = useRef(0);
+  const pushedTickRef = useRef(0);
   // 푸시: 마지막으로 알린 수업 상태 / 아직 안 보낸 로컬 변경
   const pushBaseRef = useRef(null);
   const pushLatestRef = useRef(null);
   const pushTimerRef = useRef(null);
   const pushActorRef = useRef({ role: "assistant", name: "" });
   const adminAssistantsRef = useRef([]);
+  const poolRef = useRef([]); // 재직 중인 조교
+  const dirtyRef = useRef(false); // 아직 DB에 안 올라간 내 변경이 있음
+  const saveTimerRef = useRef(null);
+  const sentRef = useRef([]); // 내가 저장한 시각 (되돌아온 내 저장은 무시)
+  const lastSyncRef = useRef(0);
   const [pushState, setPushState] = useState("unknown"); // unknown | unsupported | needs-install | off | on | denied | busy
   const toastTimer = useRef(null);
 
@@ -684,7 +743,6 @@ export default function Page() {
   // ── 저장 / 불러오기 ──
   const buildData = () => ({
     assistants,
-    assistantPasswords,
     inactiveAssistants,
     adminAssistants,
     baseSchedule,
@@ -693,14 +751,13 @@ export default function Page() {
     allowances,
     events,
     rates,
-    adminPassword,
-    academyPassword,
+    settleSubs,
+    authRev,
   });
 
   const applySavedState = (data) => {
     if (!data) return;
     if (data.assistants) setAssistants(data.assistants);
-    if (data.assistantPasswords) setAssistantPasswords(data.assistantPasswords);
     if (data.inactiveAssistants) setInactiveAssistants(data.inactiveAssistants);
     setAdminAssistants(Array.isArray(data.adminAssistants) ? data.adminAssistants : []);
     if (data.baseSchedule) {
@@ -717,8 +774,13 @@ export default function Page() {
     if (data.allowances) setAllowances(data.allowances);
     setEvents(Array.isArray(data.events) ? data.events : []);
     if (data.rates) setRates(data.rates);
-    if (data.adminPassword) setAdminPassword(data.adminPassword);
-    if (data.academyPassword) setAcademyPassword(data.academyPassword);
+    setSettleSubs(data.settleSubs && typeof data.settleSubs === "object" ? data.settleSubs : {});
+    setAuthRev(data.authRev && typeof data.authRev === "object" ? data.authRev : {});
+  };
+
+  const applyRemoteState = (data) => {
+    applySavedState(data);
+    setRemoteTick((t) => t + 1);
   };
 
   const pushUndo = (label) => {
@@ -727,8 +789,8 @@ export default function Page() {
   const undoLast = () => {
     const last = undoStack[undoStack.length - 1];
     if (!last) return;
-    remoteUpdateRef.current = false;
-    applySavedState(last.state);
+    // 관리자 지정·비밀번호 변경은 되돌리기 대상이 아님
+    applySavedState({ ...last.state, adminAssistants, authRev });
     setUndoStack((prev) => prev.slice(0, -1));
     setSaveStatus(`되돌림: ${last.label}`);
     showToast(`되돌렸어요 · ${last.label}`);
@@ -741,7 +803,8 @@ export default function Page() {
           const { data, error } = await supabase.from("app_state").select("data").eq("id", SUPABASE_STATE_ID).maybeSingle();
           if (error) throw error;
           if (data?.data) {
-            applySavedState(data.data);
+            applyRemoteState(data.data);
+            lastSyncRef.current = Date.now();
             setSaveStatus("DB에서 일정 불러옴");
             return;
           }
@@ -772,12 +835,10 @@ export default function Page() {
         { event: "*", schema: "public", table: "app_state", filter: `id=eq.${SUPABASE_STATE_ID}` },
         (payload) => {
           if (!payload.new?.data) return;
-          remoteUpdateRef.current = true;
-          applySavedState(payload.new.data);
+          lastSyncRef.current = Date.now();
+          if (sentRef.current.includes(new Date(payload.new.updated_at).getTime())) return;
+          applyRemoteState(payload.new.data);
           setSaveStatus("DB 변경사항 반영됨");
-          window.setTimeout(() => {
-            remoteUpdateRef.current = false;
-          }, 0);
         }
       )
       .subscribe();
@@ -788,7 +849,11 @@ export default function Page() {
 
   useEffect(() => {
     if (!storageReady) return;
-    if (remoteUpdateRef.current) return;
+    if (savedTickRef.current !== remoteTick) {
+      savedTickRef.current = remoteTick;
+      dirtyRef.current = false;
+      return;
+    }
     const data = buildData();
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -798,20 +863,51 @@ export default function Page() {
       return;
     }
     setSaveStatus("DB 저장 중...");
+    dirtyRef.current = true;
     const timer = window.setTimeout(async () => {
-      const { error } = await supabase
-        .from("app_state")
-        .upsert({ id: SUPABASE_STATE_ID, data, updated_at: new Date().toISOString() });
+      const at = new Date();
+      sentRef.current = [...sentRef.current.slice(-19), at.getTime()];
+      const { error } = await supabase.from("app_state").upsert({ id: SUPABASE_STATE_ID, data, updated_at: at.toISOString() });
+      if (saveTimerRef.current === timer) {
+        saveTimerRef.current = null;
+        dirtyRef.current = false;
+      }
       if (error) {
         console.error("DB 저장 실패", error);
         setSaveStatus(`DB 저장 실패: ${error.message}`);
       } else {
+        lastSyncRef.current = Date.now();
         setSaveStatus("DB에 저장됨");
       }
     }, 400);
+    saveTimerRef.current = timer;
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageReady, assistants, assistantPasswords, inactiveAssistants, adminAssistants, baseSchedule, enabledWeekdays, lessons, allowances, events, rates, adminPassword, academyPassword]);
+  }, [storageReady, assistants, inactiveAssistants, adminAssistants, baseSchedule, enabledWeekdays, lessons, allowances, events, rates, settleSubs, authRev, remoteTick]);
+
+  // 폰에서 앱을 다시 열었을 때 옛 일정 위에 저장하지 않도록 최신 값을 먼저 받아옴
+  const refreshState = async (maxAge = 0) => {
+    if (!supabase || dirtyRef.current || Date.now() - lastSyncRef.current < maxAge) return;
+    const { data, error } = await supabase.from("app_state").select("data").eq("id", SUPABASE_STATE_ID).maybeSingle();
+    if (error || !data?.data || dirtyRef.current) return;
+    lastSyncRef.current = Date.now();
+    flushSync(() => applyRemoteState(data.data)); // 바로 화면에 반영해서, 이어지는 내 변경과 섞이지 않게
+  };
+  const refreshRef = useRef(refreshState);
+  refreshRef.current = refreshState;
+  useEffect(() => {
+    if (!storageReady) return;
+    const onShow = () => {
+      if (document.visibilityState === "visible") refreshRef.current(3000).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [storageReady]);
+  // 여러 조교가 동시에 누를 수 있는 동작(응답·불가 표시·제출)은 최신 값 위에 반영
+  const mutateFresh = async (fn) => {
+    await refreshState(5000).catch(() => {});
+    fn();
+  };
 
   // ── 푸시: 수업 변경을 모아서(2.5초) 받을 사람에게 알림 ──
   const flushPush = () => {
@@ -822,7 +918,7 @@ export default function Page() {
     if (!base || !latest || base === latest) return;
     pushBaseRef.current = latest;
     const actor = pushActorRef.current;
-    const raw = diffLessonsForPush(base, latest, actor, dateKey(new Date()));
+    const raw = diffLessonsForPush(base, latest, actor, dateKey(new Date()), poolRef.current);
     // 관리자 알림은 관리자 조교들에게도 (본인 제외)
     const items = raw.flatMap((it) =>
       it.role !== "admin"
@@ -841,7 +937,8 @@ export default function Page() {
   };
   useEffect(() => {
     if (!storageReady) return;
-    if (!pushBaseRef.current || remoteUpdateRef.current) {
+    if (!pushBaseRef.current || pushedTickRef.current !== remoteTick) {
+      pushedTickRef.current = remoteTick;
       // 처음 불러온 값·다른 기기에서 온 변경은 기준만 맞춤 (보내기 전 쌓인 내 변경은 먼저 보냄)
       if (pushBaseRef.current && pushTimerRef.current) flushPush();
       pushBaseRef.current = lessons;
@@ -852,7 +949,7 @@ export default function Page() {
     if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     pushTimerRef.current = window.setTimeout(flushPush, 2500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageReady, lessons]);
+  }, [storageReady, lessons, remoteTick]);
   useEffect(() => {
     const onHide = () => {
       if (document.visibilityState === "hidden" && pushTimerRef.current) flushPush();
@@ -861,6 +958,21 @@ export default function Page() {
     return () => document.removeEventListener("visibilitychange", onHide);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 바로 보내는 알림. 보낸 기기 수를 돌려줌
+  const sendPush = async (items) => {
+    if (!items.length) return 0;
+    try {
+      const res = await fetch("/api/push/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }), keepalive: true });
+      return (await res.json()).sent || 0;
+    } catch {
+      return 0;
+    }
+  };
+  const adminPushItems = (title, body, except) => [
+    { role: "admin", name: "", title, body },
+    ...adminAssistantsRef.current.filter((n) => n !== except).map((name) => ({ role: "assistant", name, title, body })),
+  ];
 
   // 서비스 워커 등록 + 이 기기 알림 상태 확인
   const pushSubject = () => (role === "admin" ? { role: "admin", name: "" } : { role: "assistant", name: currentAssistant });
@@ -970,62 +1082,111 @@ export default function Page() {
     );
   };
 
-  // ── 로그인 유지: 저장된 로그인 정보가 지금 비밀번호와 맞으면 자동 입장 ──
+  // ── 로그인 유지: 저장된 로그인 정보를 서버에서 확인하고 자동 입장 ──
+  const closeTa = () => {
+    setAssistantUnlocked(false);
+    setCurrentAssistant("");
+    setCred(null);
+    setViaAdmin(false);
+    setOffMode(false);
+    setSheet(null);
+    setAuthRows(null);
+    writeLocal(LOGIN_TA_KEY, null);
+    if (adminViaTa) {
+      setAdminUnlocked(false);
+      setAdminViaTa(false);
+    }
+  };
+  const revKey = (name) => `${name}|${authRev[`ta:${name}`] || 0}`;
   useEffect(() => {
     if (!storageReady) return;
-    const ta = readLocal(LOGIN_TA_KEY);
-    const taOk = ta && ta.name && assistantPasswords[ta.name] === ta.pw && !inactiveAssistants.includes(ta.name);
-    if (taOk) {
-      setCurrentAssistant(ta.name);
-      setAssistantUnlocked(true);
-      setTaSessionPw(ta.pw);
-    }
-    const ad = readLocal(LOGIN_ADMIN_KEY);
-    const adOk = ad && ad.pw === adminPassword;
-    if (adOk) {
-      setAdminUnlocked(true);
-      setAdminSessionPw(ad.pw);
-    }
-    const ac = readLocal(LOGIN_ACADEMY_KEY);
-    if (ac && ac.pw === academyPassword) {
-      setAcademyUnlocked(true);
-      setAcademySessionPw(ac.pw);
-    }
-    // 로그인해 둔 기기는 그 화면부터, 아니면 학원(보기 전용) 화면
-    if (taOk) setRole("assistant");
-    else if (adOk) setRole("admin");
+    (async () => {
+      const ta = readLocal(LOGIN_TA_KEY);
+      const ad = readLocal(LOGIN_ADMIN_KEY);
+      const ac = readLocal(LOGIN_ACADEMY_KEY);
+      const [taR, adR, acR] = await Promise.all([
+        ta?.name && ta.pw ? authRpc("auth_login", { p_kind: "ta", p_name: ta.name, p_pw: ta.pw }) : null,
+        ad?.pw ? authRpc("auth_login", { p_kind: "admin", p_name: "", p_pw: ad.pw }) : null,
+        ac?.pw ? authRpc("auth_login", { p_kind: "academy", p_name: "", p_pw: ac.pw }) : null,
+      ]);
+      const gone = (j) => j && !j.ok && (j.reason === "bad" || j.reason === "none");
+      if (taR?.ok) {
+        verifiedRef.current.ta = revKey(ta.name);
+        setCurrentAssistant(ta.name);
+        setAssistantUnlocked(true);
+        setCred({ name: ta.name, pw: ta.pw });
+      } else if (gone(taR)) writeLocal(LOGIN_TA_KEY, null);
+      if (adR?.ok) {
+        setAdminUnlocked(true);
+        setAdminPw(ad.pw);
+      } else if (gone(adR)) writeLocal(LOGIN_ADMIN_KEY, null);
+      if (acR?.ok) {
+        verifiedRef.current.academy = authRev.academy || 0;
+        setAcademyUnlocked(true);
+        setAcademyPw(ac.pw);
+      } else if (gone(acR)) writeLocal(LOGIN_ACADEMY_KEY, null);
+      // 로그인해 둔 기기는 그 화면부터, 아니면 학원(보기 전용) 화면
+      if (taR?.ok) setRole("assistant");
+      else if (adR?.ok) setRole("admin");
+      const failed = [taR, adR, acR].find((j) => j && !j.ok && !gone(j));
+      if (failed) {
+        if (failed === taR) setRole("assistant");
+        setLoginErr(authMessage(failed));
+      }
+      setAuthReady(true);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady]);
 
-  // ── 비밀번호가 바뀌면 그 사람으로 로그인된 모든 기기에서 로그아웃 ──
+  // ── 비밀번호가 바뀌면(authRev) 다시 확인해서, 맞지 않으면 이 기기에서 로그아웃 ──
   useEffect(() => {
-    if (!storageReady) return;
-    if (assistantUnlocked && !viaAdmin && currentAssistant && assistantPasswords[currentAssistant] !== taSessionPw) {
-      setAssistantUnlocked(false);
-      setCurrentAssistant("");
-      setTaSessionPw("");
-      writeLocal(LOGIN_TA_KEY, null);
-      showToast("비밀번호가 바뀌었어요. 다시 로그인해 주세요");
-    }
-    if (adminUnlocked && !adminViaTa && adminPassword !== adminSessionPw) {
-      setAdminUnlocked(false);
-      setAdminSessionPw("");
-      writeLocal(LOGIN_ADMIN_KEY, null);
-      if (viaAdmin) {
-        setAssistantUnlocked(false);
-        setCurrentAssistant("");
-        setViaAdmin(false);
-      }
-      showToast("관리자 비밀번호가 바뀌었어요. 다시 로그인해 주세요");
-    }
-    if (academyUnlocked && academyPassword !== academySessionPw) {
+    if (!authReady || !cred) return;
+    const k = revKey(cred.name);
+    if (verifiedRef.current.ta === k) return;
+    verifiedRef.current.ta = k;
+    authRpc("auth_login", { p_kind: "ta", p_name: cred.name, p_pw: cred.pw }).then((j) => {
+      if (j.ok || (j.reason !== "bad" && j.reason !== "none")) return;
+      closeTa();
+      showToast("비밀번호 변경됨 · 다시 로그인 필요");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, cred, authRev]);
+  useEffect(() => {
+    if (!authReady || !academyUnlocked) return;
+    const k = authRev.academy || 0;
+    if (verifiedRef.current.academy === k) return;
+    verifiedRef.current.academy = k;
+    authRpc("auth_login", { p_kind: "academy", p_name: "", p_pw: academyPw }).then((j) => {
+      if (j.ok || (j.reason !== "bad" && j.reason !== "none")) return;
       setAcademyUnlocked(false);
-      setAcademySessionPw("");
+      setAcademyPw("");
       writeLocal(LOGIN_ACADEMY_KEY, null);
-      showToast("학원 비밀번호가 바뀌었어요. 다시 로그인해 주세요");
+      showToast("학원 비밀번호 변경됨 · 다시 로그인 필요");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, academyUnlocked, academyPw, authRev]);
+  // 퇴직 처리되면 로그아웃
+  useEffect(() => {
+    if (authReady && cred && inactiveAssistants.includes(cred.name)) closeTa();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, cred, inactiveAssistants]);
+
+  // 관리자 화면에서 비밀번호 목록 받아오기 (관리자 확인을 통과해야 내려옴)
+  const adminCred = adminViaTa && cred ? { p_name: cred.name, p_pw: cred.pw } : { p_name: "", p_pw: adminPw };
+  const loadAuthRows = async () => {
+    const j = await authRpc("auth_list", adminCred);
+    if (j.ok) setAuthRows(j.rows);
+    else showToast(authMessage(j));
+  };
+  useEffect(() => {
+    if (role === "admin" && adminUnlocked && adminTab === "set" && (openSection === "people" || openSection === "pw")) loadAuthRows();
+    else {
+      setPwShow({});
+      setPwEdit(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageReady, assistantPasswords, adminPassword, academyPassword, assistantUnlocked, adminUnlocked, academyUnlocked, currentAssistant, viaAdmin]);
+  }, [role, adminUnlocked, adminTab, openSection, authRev]);
+  const pwRow = (kind, name = "") => (authRows || []).find((x) => x.kind === kind && x.name === name);
 
   // 관리자 조교: 자기 이름으로 로그인하면 관리자 화면도 열림 / 권한이 빠지면 닫힘
   useEffect(() => {
@@ -1047,7 +1208,7 @@ export default function Page() {
     const hasAdminTA = adminAssistants.some((n) => assistants.includes(n) && !inactiveAssistants.includes(n));
     if (hasAdminTA && adminUnlocked && !adminViaTa) {
       setAdminUnlocked(false);
-      setAdminSessionPw("");
+      setAdminPw("");
       writeLocal(LOGIN_ADMIN_KEY, null);
       if (viaAdmin) {
         setAssistantUnlocked(false);
@@ -1085,6 +1246,7 @@ export default function Page() {
   // 조교 화면에서 한 일(대타 요청 등)은 관리자가 그 조교 화면을 열어서 했어도 그 조교가 한 것으로 알림
   pushActorRef.current = isAdminRole ? { role: "admin", name: "" } : { role: "assistant", name: currentAssistant };
   adminAssistantsRef.current = adminAssistants.filter((n) => !inactiveAssistants.includes(n));
+  poolRef.current = loginOptions;
   const academyAuthed = academyUnlocked || adminUnlocked; // 관리자 로그인 중이면 학원 화면도 바로 입장
   const authed = isAcademy ? academyAuthed : isAdminRole ? adminUnlocked : assistantUnlocked;
   const monthPrefix = `${year}-${pad(month)}-`;
@@ -1366,65 +1528,51 @@ export default function Page() {
   };
 
   // ── 로그인 ──
-  const doLogin = () => {
-    if (isAcademy) {
-      if (loginPw !== academyPassword) return setLoginErr("비밀번호가 맞지 않아요.");
+  const doLogin = async () => {
+    if (loginBusy) return;
+    if (!loginPw) return setLoginErr("비밀번호 입력 필요");
+    const name = isAcademy ? "" : isAdminRole ? (adminByTaOnly ? (adminTAs.includes(loginName) ? loginName : adminTAs[0]) : "") : effectiveLoginName;
+    const kind = isAcademy ? "academy" : name ? "ta" : "admin";
+    setLoginBusy(true);
+    const j = await authRpc("auth_login", { p_kind: kind, p_name: name, p_pw: loginPw });
+    setLoginBusy(false);
+    if (!j.ok) return setLoginErr(authMessage(j));
+    if (kind === "academy") {
+      verifiedRef.current.academy = authRev.academy || 0;
+      setAcademyPw(loginPw);
       setAcademyUnlocked(true);
-      setAcademySessionPw(loginPw);
       if (loginKeep) writeLocal(LOGIN_ACADEMY_KEY, { pw: loginPw });
-    } else if (isAdminRole && adminByTaOnly) {
-      // 관리자 조교: 자기 조교 비밀번호로 로그인 → 관리자 화면이 열림
-      const name = adminTAs.includes(loginName) ? loginName : adminTAs[0];
-      if (assistantPasswords[name] === undefined || loginPw !== assistantPasswords[name]) return setLoginErr("비밀번호가 맞지 않아요.");
+    } else if (kind === "admin") {
+      setAdminPw(loginPw);
+      setAdminUnlocked(true);
+      if (loginKeep) writeLocal(LOGIN_ADMIN_KEY, { pw: loginPw });
+    } else {
+      // 관리자 조교는 자기 비밀번호로 들어오면 관리자 화면도 열림
+      verifiedRef.current.ta = revKey(name);
+      setCred({ name, pw: loginPw });
       setCurrentAssistant(name);
       setAssistantUnlocked(true);
       setViaAdmin(false);
-      setTaSessionPw(loginPw);
       if (loginKeep) writeLocal(LOGIN_TA_KEY, { name, pw: loginPw });
-    } else if (isAdminRole) {
-      if (loginPw !== adminPassword) return setLoginErr("비밀번호가 맞지 않아요.");
-      setAdminUnlocked(true);
-      setAdminSessionPw(loginPw);
-      if (loginKeep) writeLocal(LOGIN_ADMIN_KEY, { pw: loginPw });
-    } else {
-      const expected = assistantPasswords[effectiveLoginName];
-      if (expected === undefined) return setLoginErr("비밀번호가 설정되지 않은 조교예요. 관리자에게 문의해 주세요.");
-      if (loginPw !== expected) return setLoginErr("비밀번호가 맞지 않아요.");
-      setCurrentAssistant(effectiveLoginName);
-      setAssistantUnlocked(true);
-      setViaAdmin(false);
-      setTaSessionPw(loginPw);
-      if (loginKeep) writeLocal(LOGIN_TA_KEY, { name: effectiveLoginName, pw: loginPw });
     }
     setLoginErr("");
     setLoginPw("");
-    showToast("로그인했어요");
+    showToast("로그인 완료");
   };
   const logout = () => {
     if (isAcademy) {
       setAcademyUnlocked(false);
-      setAcademySessionPw("");
+      setAcademyPw("");
       writeLocal(LOGIN_ACADEMY_KEY, null);
-    } else if (isAdminRole) {
-      setAdminUnlocked(false);
-      writeLocal(LOGIN_ADMIN_KEY, null);
-      if (adminViaTa) {
-        // 관리자 조교는 조교 로그인으로 들어온 것이라 같이 로그아웃
-        setAdminViaTa(false);
-        setAssistantUnlocked(false);
-        setCurrentAssistant("");
-        setViaAdmin(false);
-        writeLocal(LOGIN_TA_KEY, null);
-      } else if (viaAdmin) {
-        setAssistantUnlocked(false);
-        setCurrentAssistant("");
-        setViaAdmin(false);
-      }
+    } else if (cred) {
+      closeTa(); // 관리자 조교는 조교 로그인으로 들어온 것이라 같이 로그아웃
     } else {
+      setAdminUnlocked(false);
+      setAdminPw("");
+      writeLocal(LOGIN_ADMIN_KEY, null);
       setAssistantUnlocked(false);
       setCurrentAssistant("");
-      if (viaAdmin) setViaAdmin(false);
-      else writeLocal(LOGIN_TA_KEY, null);
+      setViaAdmin(false);
     }
   };
   // 관리자로 로그인한 상태면 비밀번호 없이 아무 조교 화면이나 볼 수 있음
@@ -1432,7 +1580,7 @@ export default function Page() {
     if (!name) return;
     setCurrentAssistant(name);
     setAssistantUnlocked(true);
-    setViaAdmin(true);
+    setViaAdmin(!cred || cred.name !== name);
   };
   // 지정한 날짜까지의 수업에서, 체크 안 된 배정 조교를 모두 '출근'으로 (결근 체크는 그대로)
   const countBulkTargets = (until) => {
@@ -1468,25 +1616,59 @@ export default function Page() {
     showToast(`${n}건을 출근으로 처리했어요`);
   };
 
-  const changeAdminPassword = () => {
-    const a = pwNew.trim();
-    if (a.length < 4) return showToast("4자 이상으로 입력해 주세요");
-    if (a !== pwConfirm.trim()) return showToast("두 칸의 비밀번호가 달라요");
-    pushUndo("관리자 비밀번호 변경");
-    setAdminPassword(a); // 이 기기를 포함해 관리자로 로그인된 모든 기기가 로그아웃됨
+  const markPwChanged = (key) => setAuthRev((prev) => ({ ...prev, [key]: Date.now() }));
+  // 관리자가 바꾸는 비밀번호 (kind: ta | admin | academy)
+  const saveManagedPassword = async (kind, name, pw) => {
+    const v = pw.trim();
+    if (v.length < 4) {
+      showToast("비밀번호는 4자 이상");
+      return false;
+    }
+    const j = await authRpc("auth_set_password", { ...adminCred, p_kind: kind, p_target: name, p_new: v });
+    if (!j.ok) {
+      showToast(authMessage(j));
+      return false;
+    }
+    if (kind === "admin") {
+      setAdminPw(v);
+      if (readLocal(LOGIN_ADMIN_KEY)) writeLocal(LOGIN_ADMIN_KEY, { pw: v });
+    }
+    if (cred && kind === "ta" && cred.name === name) {
+      setCred({ name, pw: v });
+      if (readLocal(LOGIN_TA_KEY)) writeLocal(LOGIN_TA_KEY, { name, pw: v });
+    }
+    markPwChanged(kind === "ta" ? `ta:${name}` : kind);
+    showToast("비밀번호 변경 완료");
+    return true;
+  };
+  const changeAdminPassword = async () => {
+    if (pwNew !== pwConfirm) return showToast("새 비밀번호 확인 불일치");
+    if (!(await saveManagedPassword("admin", "", pwNew))) return;
     setPwNew("");
     setPwConfirm("");
   };
-
-  const changeAcademyPassword = () => {
-    const a = acPwNew.trim();
-    if (a.length < 4) return showToast("4자 이상으로 입력해 주세요");
-    if (a !== acPwConfirm.trim()) return showToast("두 칸의 비밀번호가 달라요");
-    pushUndo("학원 비밀번호 변경");
-    setAcademyPassword(a); // 학원 화면에 로그인된 모든 기기가 로그아웃됨
+  const changeAcademyPassword = async () => {
+    if (acPwNew !== acPwConfirm) return showToast("새 비밀번호 확인 불일치");
+    if (!(await saveManagedPassword("academy", "", acPwNew))) return;
     setAcPwNew("");
     setAcPwConfirm("");
-    showToast("학원 비밀번호를 바꿨어요");
+  };
+  // 조교 본인이 바꾸는 비밀번호. 이 기기는 로그인 유지, 다른 기기는 로그아웃
+  const changeOwnPassword = async () => {
+    const { old = "", n1 = "", n2 = "" } = sheet || {};
+    const fail = (err) => setSheet((x) => (x ? { ...x, err, busy: false } : x));
+    if (!cred) return;
+    if (n1.trim().length < 4) return fail("새 비밀번호는 4자 이상");
+    if (n1 !== n2) return fail("새 비밀번호 확인 불일치");
+    if (n1.trim() === old) return fail("현재 비밀번호와 동일");
+    setSheet((x) => ({ ...x, err: "", busy: true }));
+    const j = await authRpc("auth_change_own", { p_name: cred.name, p_old: old, p_new: n1.trim() });
+    if (!j.ok) return fail(j.reason === "bad" ? `현재 비밀번호 불일치 (남은 횟수 ${j.left}회)` : authMessage(j));
+    setCred({ name: cred.name, pw: n1.trim() });
+    if (readLocal(LOGIN_TA_KEY)) writeLocal(LOGIN_TA_KEY, { name: cred.name, pw: n1.trim() });
+    markPwChanged(`ta:${cred.name}`);
+    setSheet(null);
+    showToast("비밀번호 변경 완료");
   };
 
   // ── 관리자: 일정 생성 / 저장 ──
@@ -1501,7 +1683,11 @@ export default function Page() {
         return;
     }
     pushUndo("기본 일정 생성");
-    const newMonthLessons = generateMonthLessons(year, month, baseSchedule);
+    // 다시 생성해도 같은 수업의 불가 표시는 유지
+    const newMonthLessons = generateMonthLessons(year, month, baseSchedule).map((l) => {
+      const old = lessons.find((x) => x.type === "regular" && x.date === l.date && x.start === l.start && x.title === l.title);
+      return old?.unavail?.length ? { ...l, unavail: old.unavail } : l;
+    });
     setLessons((prev) => {
       const otherMonths = prev.filter((lesson) => !lesson.date.startsWith(monthPrefix));
       const preserved = prev.filter(
@@ -1536,7 +1722,7 @@ export default function Page() {
   };
 
   // ── 조교 관리 ──
-  const addAssistant = () => {
+  const addAssistant = async () => {
     const name = newAssistant.trim();
     if (!name || name === NO_PERSON) return;
     if (assistants.includes(name)) {
@@ -1545,21 +1731,23 @@ export default function Page() {
         setInactiveAssistants((prev) => prev.filter((n) => n !== name));
         setNewAssistant("");
         setNewAssistantPassword("");
-        showToast(`${name} 조교가 복귀했어요`);
+        showToast(`${name} 조교 복귀 완료`);
       }
       return;
     }
+    if (!(await saveManagedPassword("ta", name, newAssistantPassword))) return;
     pushUndo("조교 추가");
     setAssistants([...assistants.filter((x) => x !== NO_PERSON), name, NO_PERSON]);
-    setAssistantPasswords((prev) => ({ ...prev, [name]: newAssistantPassword.trim() || DEFAULT_ASSISTANT_PASSWORD }));
     setNewAssistant("");
     setNewAssistantPassword("");
-    showToast(`${name} 조교를 추가했어요`);
+    showToast(`${name} 조교 추가 완료`);
   };
-  const setAssistantPassword = (name, pw) => {
-    if ((assistantPasswords[name] || "") === pw) return;
-    pushUndo("조교 비밀번호 변경");
-    setAssistantPasswords((prev) => ({ ...prev, [name]: pw }));
+  const toggleAdmin = async (name, on) => {
+    if (!on && adminTAs.length <= 1 && adminTAs.includes(name)) return showToast("관리자 최소 1명 필요");
+    const j = await authRpc("auth_set_admin", { ...adminCred, p_target: name, p_on: on });
+    if (!j.ok) return showToast(authMessage(j));
+    setAdminAssistants((prev) => (on ? [...new Set([...prev, name])] : prev.filter((x) => x !== name)));
+    showToast(on ? `${name} 관리자 지정 완료` : `${name} 관리자 해제 완료`);
   };
   // 퇴직 처리: 목록에서만 숨기고 과거 출근 기록은 그대로 둔다
   const retireAssistant = (name) => {
@@ -1912,27 +2100,66 @@ export default function Page() {
   };
 
   // ── 대타 ──
-  const requestSwap = (id) => {
-    pushUndo("대타 요청");
-    setLessons((prev) =>
-      prev.map((l) =>
-        l.id !== id || l.swapRequests.includes(currentAssistant)
-          ? l
-          : { ...l, swap: true, swapRequests: [...l.swapRequests, currentAssistant] }
-      )
-    );
-    showToast("대타 요청을 보냈어요");
+  const requestSwap = (id, why = "") => {
+    const me = currentAssistant;
+    mutateFresh(() => {
+      pushUndo("대타 요청");
+      setLessons((prev) =>
+        prev.map((l) =>
+          l.id !== id || (l.swapRequests || []).includes(me)
+            ? l
+            : { ...l, swap: true, swapRequests: [...(l.swapRequests || []), me], swapInfo: { ...(l.swapInfo || {}), [me]: { why: why.trim(), ans: {} } } }
+        )
+      );
+    });
+    setSheet(null);
+    showToast("대타 요청 완료");
   };
   const cancelSwapRequest = (id) => {
-    pushUndo("대타 요청 취소");
-    setLessons((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, swapRequests: l.swapRequests.filter((n) => n !== currentAssistant) } : l))
-    );
-    showToast("요청을 취소했어요");
+    const me = currentAssistant;
+    mutateFresh(() => {
+      pushUndo("대타 요청 취소");
+      setLessons((prev) =>
+        prev.map((l) => {
+          if (l.id !== id) return l;
+          const reqs = (l.swapRequests || []).filter((n) => n !== me);
+          return { ...l, swapRequests: reqs, swapInfo: dropKey(l.swapInfo, me), swap: reqs.length > 0 || (l.swapHistory || []).length > 0 };
+        })
+      );
+    });
+    showToast("대타 요청 취소 완료");
   };
-  const approveSwap = (id, requester) => {
-    pushUndo("대타 승인");
-    const replacement = swapApprovals[`${id}-${requester}`] || NO_PERSON;
+  // 대타 모집에 가능/불가능 응답. 같은 답을 다시 누르면 취소
+  const answerSwap = (id, requester, answer) => {
+    const me = currentAssistant;
+    mutateFresh(() =>
+      setLessons((prev) =>
+        prev.map((l) => {
+          if (l.id !== id || !(l.swapRequests || []).includes(requester)) return l;
+          const info = l.swapInfo?.[requester] || {};
+          const ans = info.ans?.[me] === answer ? dropKey(info.ans, me) : { ...(info.ans || {}), [me]: answer };
+          return { ...l, swapInfo: { ...(l.swapInfo || {}), [requester]: { ...info, ans } } };
+        })
+      )
+    );
+  };
+  // 불가 수업 표시/해제 (표시하면 그 수업에 보냈던 대타 응답은 지움)
+  const setOff = (ids, on) => {
+    const me = currentAssistant;
+    mutateFresh(() =>
+      setLessons((prev) =>
+        prev.map((l) => {
+          if (!ids.includes(l.id)) return l;
+          const rest = (l.unavail || []).filter((n) => n !== me);
+          const swapInfo =
+            on && l.swapInfo ? Object.fromEntries(Object.entries(l.swapInfo).map(([k, v]) => [k, { ...v, ans: dropKey(v.ans, me) }])) : l.swapInfo;
+          return { ...l, unavail: on ? [...rest, me] : rest, ...(swapInfo ? { swapInfo } : {}) };
+        })
+      )
+    );
+  };
+  const approveSwap = (id, requester, replacement) => {
+    pushUndo("대타 확정");
     setLessons((prev) =>
       prev.map((lesson) => {
         if (lesson.id !== id) return lesson;
@@ -1941,6 +2168,7 @@ export default function Page() {
           assistants: lesson.assistants.map((name) => (name === requester ? replacement : name)),
           swap: true,
           swapRequests: lesson.swapRequests.filter((name) => name !== requester),
+          swapInfo: dropKey(lesson.swapInfo, requester),
           substituteAssistants:
             replacement !== NO_PERSON
               ? [...new Set([...(lesson.substituteAssistants || []), replacement])]
@@ -1949,19 +2177,55 @@ export default function Page() {
         };
       })
     );
-    showToast(replacement === NO_PERSON ? "승인했어요 · 대타 미정" : `승인했어요 · ${requester} → ${replacement}`);
+    showToast(replacement === NO_PERSON ? "승인 완료 · 대타 미정" : `대타 확정 · ${requester} → ${replacement}`);
   };
   const rejectSwap = (id, requester) => {
-    pushUndo("대타 요청 거절");
+    pushUndo("대타 요청 반려");
     setLessons((prev) =>
       prev.map((lesson) => {
         if (lesson.id !== id) return lesson;
         const reqs = (lesson.swapRequests || []).filter((n) => n !== requester);
-        return { ...lesson, swapRequests: reqs, swap: reqs.length > 0 || (lesson.swapHistory || []).length > 0 };
+        return { ...lesson, swapRequests: reqs, swapInfo: dropKey(lesson.swapInfo, requester), swap: reqs.length > 0 || (lesson.swapHistory || []).length > 0 };
       })
     );
-    showToast("요청을 거절했어요");
+    showToast("대타 요청 반려 완료");
   };
+  const remindSwap = async (l, requester, names) => {
+    const sent = await sendPush(
+      names.map((name) => ({ role: "assistant", name, title: "대타 가능 여부 응답 요청", body: `${prettyDate(l.date)} ${l.start} ${l.title} (${requester} 대신)` }))
+    );
+    showToast(sent ? "재알림 발송 완료" : "알림을 켠 조교 없음");
+  };
+  // 나에게 온 대타 모집
+  const myCalls = useMemo(() => {
+    const list = [];
+    lessons.forEach((l) => {
+      if (l.date < todayKey) return;
+      (l.swapRequests || []).forEach((q) => {
+        if (swapCandidates(l, q, lessons, activeAssistants).includes(currentAssistant)) list.push({ l, q });
+      });
+    });
+    return list.sort((a, b) => byTime(a.l, b.l));
+  }, [lessons, activeAssistants, currentAssistant, todayKey]);
+  const myCallsOpen = myCalls.filter(({ l, q }) => !swapAnswers(l, q)[currentAssistant]).length;
+
+  // ── 정산 제출 ──
+  const submitSettlement = (on) => {
+    const me = currentAssistant;
+    const mk = monthKey;
+    const label = `${month}월 정산`;
+    mutateFresh(() => setSettleSubs((prev) => ({ ...prev, [mk]: on ? { ...(prev[mk] || {}), [me]: todayKey } : dropKey(prev[mk], me) })));
+    if (on) sendPush(adminPushItems("정산 제출", `${me} · ${label}`, me));
+    showToast(on ? "제출 완료" : "제출 취소 완료");
+  };
+  // 이번 달 정산 대상 (수업이나 기타수당이 있는 조교)
+  const settleNames = assistants.filter(
+    (n) =>
+      n !== NO_PERSON &&
+      ((assistantMonthlyStats[n]?.total || 0) > 0 || (allowances[n] || []).some((a) => a.month === monthKey)) &&
+      (!inactiveAssistants.includes(n) || settleSubs[monthKey]?.[n] || (assistantMonthlyStats[n]?.present || 0) > 0)
+  );
+  const settleMissing = settleNames.filter((n) => !settleSubs[monthKey]?.[n]);
 
   // ── 내보내기 ──
   const downloadCsv = (filename, rows) => {
@@ -2221,9 +2485,9 @@ export default function Page() {
           <button
             type="button"
             className={`hs-act ${requested ? "pending" : ""}`}
-            onClick={() => (requested ? cancelSwapRequest(l.id) : requestSwap(l.id))}
+            onClick={() => (requested ? cancelSwapRequest(l.id) : setSheet({ type: "swap", id: l.id, why: "" }))}
           >
-            {requested ? "대타 요청 중 · 취소" : "대타 요청"}
+            {requested ? "대타 요청 취소" : "대타 요청"}
           </button>
         )}
       </div>
@@ -2244,6 +2508,9 @@ export default function Page() {
         </span>
       </div>
       {chips(l)}
+      {l.assistants.some((n) => isOff(n, l)) && (
+        <div className="hs-note">{l.assistants.filter((n) => isOff(n, l)).join(", ")} · 불가 표시한 수업</div>
+      )}
       {lessonEdit && lessonEdit.id === l.id && (
         <div className="hs-form hs-ledit">
           <div className="hs-seg" role="group" aria-label="수업 종류">
@@ -2277,7 +2544,11 @@ export default function Page() {
             key={`${l.id}-${index}`}
             value={name}
             assistants={activeAssistants}
-            onChange={(v) => updateLessonAssistant(l.id, index, v)}
+            noteOf={(n) => (l.assistants.includes(n) && n !== name ? " (배정됨)" : isOff(n, l) ? " (불가)" : isBusy(n, l, lessons) ? " (수업 있음)" : "")}
+            onChange={(v) => {
+              updateLessonAssistant(l.id, index, v);
+              if (isOff(v, l)) showToast(`${v} · 불가 표시한 수업`);
+            }}
             onRemove={() => removeLessonAssistantSlot(l.id, index)}
           />
         ))}
@@ -2373,8 +2644,8 @@ export default function Page() {
         <input type="checkbox" checked={loginKeep} onChange={(e) => setLoginKeep(e.target.checked)} /> 이 기기에서 로그인 유지
       </label>
       <div className="hs-err">{loginErr}</div>
-      <button type="button" className="hs-btn primary" onClick={doLogin}>
-        로그인
+      <button type="button" className="hs-btn primary" onClick={doLogin} disabled={loginBusy}>
+        {loginBusy ? "확인 중..." : "로그인"}
       </button>
     </div>
   );
@@ -2432,34 +2703,82 @@ export default function Page() {
     );
   };
 
+  const ansTag = (a) => <span className={`hs-st ${a === "yes" ? "ok" : a === "no" ? "no" : ""}`}>{a === "yes" ? "가능" : a === "no" ? "불가능" : "미응답"}</span>;
+  const exclTag = (n, l) =>
+    l.assistants.includes(n) ? <span className="hs-st">같은 수업</span> : isBusy(n, l, lessons) ? <span className="hs-st">수업 있음</span> : <span className="hs-st warn">불가</span>;
+  const lessonHead = (l) => (
+    <>
+      <div className="hs-row-between">
+        <b>
+          {l.title}
+          {kindTag(l)}
+        </b>
+        <span className="hs-time">
+          {l.start}–{l.end}
+        </span>
+      </div>
+      <div className="hs-meta">{prettyDate(l.date)}</div>
+    </>
+  );
   const taSwap = () => {
     const mine = lessons.filter((l) => (l.swapRequests || []).includes(currentAssistant)).sort(byTime);
     const hist = monthLessons.filter((l) => (l.swapHistory || []).some((h) => h.from === currentAssistant || h.to === currentAssistant));
     return (
       <>
-        <div className="hs-sec first">내가 보낸 요청</div>
-        {mine.length ? (
+        <div className="hs-sec first">대타 모집</div>
+        {myCalls.length ? (
           <div className="hs-stack">
-            {mine.map((l) => (
-              <div key={l.id} className="hs-panel">
-                <div className="hs-row-between">
-                  <b>{l.title}</b>
-                  <span className="hs-tag rq">승인 대기</span>
+            {myCalls.map(({ l, q }) => {
+              const a = swapAnswers(l, q)[currentAssistant];
+              const why = l.swapInfo?.[q]?.why;
+              return (
+                <div key={`${l.id}-${q}`} className="hs-panel">
+                  {lessonHead(l)}
+                  <div className="hs-meta">
+                    요청 {q}
+                    {why ? ` · ${why}` : ""}
+                  </div>
+                  <div className="hs-att" role="group" aria-label="대타 가능 여부">
+                    <button type="button" className={a === "yes" ? "on present" : ""} aria-pressed={a === "yes"} onClick={() => answerSwap(l.id, q, "yes")}>
+                      가능
+                    </button>
+                    <button type="button" className={a === "no" ? "on absent" : ""} aria-pressed={a === "no"} onClick={() => answerSwap(l.id, q, "no")}>
+                      불가능
+                    </button>
+                  </div>
+                  {a && <div className="hs-meta">응답 완료 · 확정 전까지 변경 가능</div>}
                 </div>
-                <div className="hs-meta">
-                  {prettyDate(l.date)} {l.start}–{l.end}
-                </div>
-                <button type="button" className="hs-btn" onClick={() => cancelSwapRequest(l.id)}>
-                  요청 취소
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
-          <div className="hs-panel hs-empty">
-            보낸 대타 요청이 없어요.
-            <br />내 일정에서 수업 카드의 "대타 요청"을 눌러 보내요.
+          <div className="hs-panel hs-empty">모집 중인 대타 없음</div>
+        )}
+        <div className="hs-sec">내 요청 내역</div>
+        {mine.length ? (
+          <div className="hs-stack">
+            {mine.map((l) => {
+              const ans = swapAnswers(l, currentAssistant);
+              const cand = swapCandidates(l, currentAssistant, lessons, activeAssistants);
+              return (
+                <div key={l.id} className="hs-panel">
+                  {lessonHead(l)}
+                  {cand.map((n) => (
+                    <div key={n} className="hs-ansrow">
+                      <span>{n}</span>
+                      {ansTag(ans[n])}
+                    </div>
+                  ))}
+                  {cand.every((n) => ans[n] === "no") && <div className="hs-note">가능 인원 없음 · 관리자 확인 중</div>}
+                  <button type="button" className="hs-btn" onClick={() => cancelSwapRequest(l.id)}>
+                    요청 취소
+                  </button>
+                </div>
+              );
+            })}
           </div>
+        ) : (
+          <div className="hs-panel hs-empty">요청 내역 없음</div>
         )}
         <div className="hs-sec">이번 달 대타 기록</div>
         {hist.length ? (
@@ -2485,6 +2804,148 @@ export default function Page() {
           <div className="hs-panel hs-empty">대타 기록이 없어요.</div>
         )}
       </>
+    );
+  };
+
+  // ── 불가 수업 선택 (큰 화면에서는 오른쪽 캘린더에서도 선택) ──
+  const offPickable = (l) => l.date >= todayKey && !l.assistants.includes(currentAssistant);
+  const offAll = (date) => {
+    const ls = monthLessons.filter((l) => l.date === date && offPickable(l));
+    if (ls.length) setOff(ls.map((l) => l.id), !ls.every((l) => isOff(currentAssistant, l)));
+  };
+  const taOff = () => {
+    const list = monthLessons.filter((l) => l.date >= todayKey);
+    const dates = [...new Set(list.map((l) => l.date))];
+    return (
+      <>
+        <div className="hs-panel">
+          <p className="hs-meta">선택한 수업은 대타 모집 대상에서 제외</p>
+          <button type="button" className="hs-btn primary" onClick={() => setOffMode(false)}>
+            완료
+          </button>
+        </div>
+        {dates.map((d) => {
+          const ls = list.filter((l) => l.date === d);
+          const can = ls.filter(offPickable);
+          return (
+            <div key={d} className="hs-offday">
+              <div className="hs-row-between">
+                <b>{prettyDate(d)}</b>
+                {can.length > 1 && (
+                  <button type="button" className="hs-link" onClick={() => offAll(d)}>
+                    {can.every((l) => isOff(currentAssistant, l)) ? "전체 해제" : "전체 선택"}
+                  </button>
+                )}
+              </div>
+              {ls.map((l) => {
+                const mine = l.assistants.includes(currentAssistant);
+                const off = isOff(currentAssistant, l);
+                return (
+                  <button key={l.id} type="button" className={`hs-offrow ${off ? "on" : ""}`} disabled={mine} aria-pressed={off} onClick={() => setOff([l.id], !off)}>
+                    <span>
+                      {l.title}
+                      {kindOf(l) ? ` ${kindOf(l)}` : ""}
+                      <small>
+                        {l.start}–{l.end}
+                      </small>
+                    </span>
+                    <span className={`hs-st ${off ? "no" : ""}`}>{off ? "불가" : mine ? "내 수업" : "선택"}</span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+        {!dates.length && <div className="hs-panel hs-empty">선택할 수업 없음</div>}
+      </>
+    );
+  };
+
+  const sheetView = () => {
+    if (!sheet) return null;
+    const field = (label, key, props) => (
+      <label className="hs-field">
+        {label}
+        <input value={sheet[key] || ""} onChange={(e) => setSheet({ ...sheet, [key]: e.target.value })} {...props} />
+      </label>
+    );
+    let body = null;
+    if (sheet.type === "pw") {
+      const pwProps = { type: "password", maxLength: 64 };
+      body = (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!sheet.busy) changeOwnPassword();
+          }}
+        >
+          <h3>비밀번호 변경</h3>
+          {field("현재 비밀번호", "old", { ...pwProps, autoComplete: "current-password" })}
+          {field("새 비밀번호", "n1", { ...pwProps, autoComplete: "new-password" })}
+          {field("새 비밀번호 확인", "n2", { ...pwProps, autoComplete: "new-password" })}
+          <p className="hs-meta">변경 시 다른 기기는 로그아웃 · 관리자 확인 가능</p>
+          <div className="hs-err" role="alert">
+            {sheet.err}
+          </div>
+          <button type="submit" className="hs-btn primary" disabled={sheet.busy}>
+            {sheet.busy ? "변경 중..." : "변경"}
+          </button>
+        </form>
+      );
+    } else {
+      const l = lessons.find((x) => x.id === sheet.id);
+      if (!l) return null;
+      const cand = swapCandidates(l, currentAssistant, lessons, activeAssistants);
+      const rest = loginOptions.filter((n) => n !== currentAssistant && !cand.includes(n));
+      body = (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            requestSwap(l.id, sheet.why || "");
+          }}
+        >
+          <h3>대타 요청</h3>
+          <div className="hs-panel">{lessonHead(l)}</div>
+          {field("사유 (선택)", "why", { type: "text", maxLength: 40, autoComplete: "off" })}
+          <div className="hs-sec">요청 대상 {cand.length}명</div>
+          <div>
+            {cand.map((n) => (
+              <div key={n} className="hs-ansrow">
+                <b>{n}</b>
+                <span className="hs-st on">요청 대상</span>
+              </div>
+            ))}
+            {rest.map((n) => (
+              <div key={n} className="hs-ansrow">
+                <span className="dim">{n}</span>
+                {exclTag(n, l)}
+              </div>
+            ))}
+          </div>
+          {!cand.length && <div className="hs-note">가능한 조교 없음 · 관리자에게만 요청</div>}
+          <button type="submit" className="hs-btn primary">
+            {cand.length ? "요청" : "관리자에게 요청"}
+          </button>
+        </form>
+      );
+    }
+    return (
+      <div
+        className="hs-sheetback"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setSheet(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setSheet(null);
+        }}
+      >
+        <div className="hs-sheet" role="dialog" aria-modal="true">
+          {body}
+          <button type="button" className="hs-btn" onClick={() => setSheet(null)}>
+            닫기
+          </button>
+        </div>
+      </div>
     );
   };
 
@@ -2594,7 +3055,39 @@ export default function Page() {
             정산 내역 복사
           </button>
         </div>
+
+        {(s.planned > 0 || s.etc > 0) && settleSubmit(s)}
       </>
+    );
+  };
+  const settleSubmit = (s) => {
+    const at = settleSubs[monthKey]?.[currentAssistant];
+    const nm = month === 12 ? 1 : month + 1;
+    const left = myLessons.some((l) => l.date > todayKey);
+    return (
+      <div className="hs-panel">
+        <div className="hs-row-between">
+          <h3>{month}월 정산 제출</h3>
+          <span className={`hs-st ${at ? "ok" : "warn"}`}>{at ? `${md(at)} 제출 완료` : "미제출"}</span>
+        </div>
+        <p className="hs-meta">
+          제출 기간 {month}/{new Date(year, month, 0).getDate()} ~ {nm}/9 · 채팅방 전송 후 제출
+        </p>
+        {at ? (
+          <button type="button" className="hs-btn" onClick={() => submitSettlement(false)}>
+            제출 취소
+          </button>
+        ) : (
+          <>
+            <button type="button" className="hs-btn primary" disabled={s.unchecked > 0 || left} onClick={() => submitSettlement(true)}>
+              제출
+            </button>
+            {(s.unchecked > 0 || left) && (
+              <p className="hs-meta">{s.unchecked > 0 ? `출근 체크 완료 후 제출 가능 (미체크 ${s.unchecked}건)` : `${month}월 수업 종료 후 제출 가능`}</p>
+            )}
+          </>
+        )}
+      </div>
     );
   };
 
@@ -2835,46 +3328,66 @@ export default function Page() {
   };
 
   const adminReq = () => {
-    if (!pendingSwaps.length)
-      return (
-        <div className="hs-panel hs-empty">
-          처리할 대타 요청이 없어요.
-          <br />
-          조교가 요청을 보내면 여기에 모여요.
-        </div>
-      );
+    if (!pendingSwaps.length) return <div className="hs-panel hs-empty">대타 요청 없음</div>;
     return (
       <>
         <div className="hs-sec first">처리 대기 {pendingSwaps.length}건</div>
         <div className="hs-stack">
-          {pendingSwaps.map(({ lesson, requester }) => {
-            const key = `${lesson.id}-${requester}`;
-            const options = activeAssistants.filter((n) => n === NO_PERSON || !lesson.assistants.includes(n));
+          {pendingSwaps.map(({ lesson: l, requester }) => {
+            const key = `${l.id}-${requester}`;
+            const ans = swapAnswers(l, requester);
+            const why = l.swapInfo?.[requester]?.why;
+            const cand = swapCandidates(l, requester, lessons, activeAssistants);
+            const order = { yes: 0, undefined: 1, no: 2 };
+            const rows = [
+              ...[...cand].sort((a, b) => order[ans[a]] - order[ans[b]]),
+              ...loginOptions.filter((n) => n !== requester && !cand.includes(n) && !l.assistants.includes(n)),
+            ];
+            const waiting = cand.filter((n) => !ans[n]);
+            const pick = swapApprovals[key];
+            const blocked = (n) => isBusy(n, l, lessons);
+            const valid = pick && (pick === NO_PERSON || (rows.includes(pick) && !blocked(pick)));
+            const radio = (n, label, right) => (
+              <label key={n} className="hs-ansrow">
+                <span>
+                  <input
+                    type="radio"
+                    name={`swap-${key}`}
+                    checked={pick === n}
+                    disabled={n !== NO_PERSON && blocked(n)}
+                    onChange={() => setSwapApprovals({ ...swapApprovals, [key]: n })}
+                  />
+                  {label}
+                </span>
+                {right}
+              </label>
+            );
             return (
               <div key={key} className="hs-panel">
-                <div className="hs-row-between">
-                  <b className="hs-name">{requester}</b>
-                  <span className="hs-tag rq">요청</span>
-                </div>
+                {lessonHead(l)}
                 <div className="hs-meta">
-                  {prettyDate(lesson.date)} {lesson.start}–{lesson.end} · {lesson.title}
-                  {kindOf(lesson) ? ` ${kindOf(lesson)}` : ""}
+                  요청 {requester}
+                  {why ? ` · ${why}` : ""}
                   <br />
-                  현재 {lesson.assistants.filter((n) => n !== NO_PERSON).join(", ") || "-"}
+                  배정 {l.assistants.filter((n) => n !== NO_PERSON).join(", ") || "-"}
                 </div>
-                <select value={swapApprovals[key] || NO_PERSON} onChange={(e) => setSwapApprovals({ ...swapApprovals, [key]: e.target.value })}>
-                  {options.map((n) => (
-                    <option key={n} value={n}>
-                      {n === NO_PERSON ? "대타 선택 (미정)" : n}
-                    </option>
-                  ))}
-                </select>
-                <div className="hs-acts">
-                  <button type="button" className="hs-btn" onClick={() => rejectSwap(lesson.id, requester)}>
-                    거절
+                {cand.every((n) => ans[n] === "no") && <div className="hs-note">가능 인원 없음</div>}
+                <div>
+                  {rows.map((n) => radio(n, n, cand.includes(n) ? ansTag(ans[n]) : exclTag(n, l)))}
+                  {radio(NO_PERSON, "대타 미정", null)}
+                </div>
+                {valid && pick !== NO_PERSON && ans[pick] !== "yes" && <div className="hs-note">{pick} 가능 응답 없음 · 사전 확인 필요</div>}
+                {waiting.length > 0 && (
+                  <button type="button" className="hs-btn" onClick={() => remindSwap(l, requester, waiting)}>
+                    미응답 {waiting.length}명 재알림
                   </button>
-                  <button type="button" className="hs-btn primary" onClick={() => approveSwap(lesson.id, requester)}>
-                    승인
+                )}
+                <div className="hs-acts">
+                  <button type="button" className="hs-btn" onClick={() => rejectSwap(l.id, requester)}>
+                    반려
+                  </button>
+                  <button type="button" className="hs-btn primary" disabled={!valid} onClick={() => approveSwap(l.id, requester, pick)}>
+                    {valid ? (pick === NO_PERSON ? "미정으로 승인" : `${pick} 확정`) : "확정"}
                   </button>
                 </div>
               </div>
@@ -3265,20 +3778,40 @@ export default function Page() {
           <div key={n} className="hs-personcard">
             <div className="hs-person">
               <b>{n}</b>
-              <TextInput value={assistantPasswords[n] || ""} onCommit={(v) => setAssistantPassword(n, v)} placeholder="비밀번호" />
+              {pwEdit?.name === n ? (
+                <form
+                  className="hs-pwedit"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (await saveManagedPassword("ta", n, pwEdit.val)) setPwEdit(null);
+                  }}
+                >
+                  <input type="text" value={pwEdit.val} onChange={(e) => setPwEdit({ name: n, val: e.target.value })} placeholder="새 비밀번호" aria-label={`${n} 새 비밀번호`} autoComplete="off" maxLength={64} />
+                  <button type="submit">저장</button>
+                </form>
+              ) : (
+                <span className="hs-pwview">
+                  <code>{!authRows ? "..." : !pwRow("ta", n) ? "미설정" : pwShow[n] ? pwRow("ta", n).pw : "••••"}</code>
+                  {pwRow("ta", n) && (
+                    <button type="button" onClick={() => setPwShow({ ...pwShow, [n]: !pwShow[n] })} aria-label={`${n} 비밀번호 ${pwShow[n] ? "숨기기" : "보기"}`}>
+                      {pwShow[n] ? "숨기기" : "보기"}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setPwEdit({ name: n, val: "" })} aria-label={`${n} 비밀번호 변경`}>
+                    변경
+                  </button>
+                </span>
+              )}
               <button type="button" className="danger" onClick={() => retireAssistant(n)}>
                 퇴직
               </button>
             </div>
+            {pwRow("ta", n)?.self && <span className="hs-meta">비밀번호 본인 변경</span>}
             <label className={`hs-adminflag ${adminAssistants.includes(n) ? "on" : ""}`}>
               <input
                 type="checkbox"
                 checked={adminAssistants.includes(n)}
-                onChange={(e) => {
-                  if (!e.target.checked && adminTAs.length <= 1 && adminTAs.includes(n)) return showToast("관리자는 최소 한 명 있어야 해요");
-                  pushUndo(e.target.checked ? "관리자 지정" : "관리자 해제");
-                  setAdminAssistants((prev) => (e.target.checked ? [...new Set([...prev, n])] : prev.filter((x) => x !== n)));
-                }}
+                onChange={(e) => toggleAdmin(n, e.target.checked)}
               />
               관리자
             </label>
@@ -3364,6 +3897,50 @@ export default function Page() {
     );
   };
 
+  const settleStatus = () => (
+    <div className="hs-form">
+      {settleNames.length ? (
+        <>
+          <div className="hs-bigcount">
+            {settleNames.length - settleMissing.length} <small>/ {settleNames.length}명</small>
+          </div>
+          <div className="hs-track">
+            <i style={{ width: `${((settleNames.length - settleMissing.length) / settleNames.length) * 100}%`, background: "var(--ok)" }} />
+          </div>
+          <div>
+            {settleNames.map((n) => {
+              const at = settleSubs[monthKey]?.[n];
+              const un = monthLessons.filter((l) => l.assistants.includes(n) && l.date <= todayKey && !l.attendance?.[n]).length;
+              return (
+                <div key={n} className="hs-ansrow">
+                  <b>{n}</b>
+                  <span className={`hs-st ${at ? "ok" : "warn"}`}>{at ? `${md(at)} 제출 완료` : un ? `미제출 · 미체크 ${un}건` : "미제출"}</span>
+                </div>
+              );
+            })}
+          </div>
+          {settleMissing.length > 0 && (
+            <button
+              type="button"
+              className="hs-btn primary"
+              onClick={async () => {
+                const sent = await sendPush(
+                  settleMissing.map((name) => ({ role: "assistant", name, title: `${month}월 정산 제출 요청`, body: "정산 탭에서 확인 후 제출" }))
+                );
+                showToast(sent ? "알림 발송 완료" : "알림을 켠 조교 없음");
+              }}
+            >
+              미제출 {settleMissing.length}명 알림 발송
+            </button>
+          )}
+          <p className="hs-meta">미제출자 자동 알림: 매월 말일, 다음 달 8일 밤</p>
+        </>
+      ) : (
+        <p className="hs-meta">정산 대상 없음</p>
+      )}
+    </div>
+  );
+
   const adminSet = () => (
     <>
       <div className="hs-panel hs-quick">
@@ -3381,6 +3958,7 @@ export default function Page() {
       {section("base", "기본 일정 (요일별)", baseEditor())}
       <div className="hs-group">조교 · 정산</div>
       {section("people", "조교 관리 · 시급 · 관리자 지정", assistantManager())}
+      {section("submit", `${month}월 정산 제출 현황 ${settleNames.length - settleMissing.length}/${settleNames.length}`, settleStatus())}
       {section("pay", "조교별 정산 · 기타수당", settlementViewer())}
       {section(
         "export",
@@ -3425,7 +4003,7 @@ export default function Page() {
             </>
           )}
           <div className="hs-pwsub">학원 비밀번호</div>
-          <p className="hs-meta">현재 비밀번호: {academyPassword}</p>
+          <p className="hs-meta">현재 비밀번호: {pwRow("academy")?.pw || "..."}</p>
           <input type="text" value={acPwNew} onChange={(e) => setAcPwNew(e.target.value)} placeholder="새 비밀번호" autoComplete="off" />
           <input
             type="text"
@@ -3449,9 +4027,12 @@ export default function Page() {
   // ── 큰 캘린더 (웹 오른쪽 + 이미지 저장용) ──
   const bigCalendar = (mode, who) => {
     // mode: "ta" (who의 일정만) | "admin" (filter 적용, 클릭 가능) | "capture"
+    const pick = mode === "ta" && offMode; // 불가 수업 선택 중: 전체 수업을 보여주고 누르면 선택
     const src =
-      mode === "ta"
-        ? myLessons
+      pick
+        ? monthLessons
+        : mode === "ta"
+        ? monthLessons.filter((l) => l.assistants.includes(currentAssistant) || (isOff(currentAssistant, l) && l.date >= todayKey))
         : mode === "capture"
           ? who === "전체"
             ? monthLessons
@@ -3500,13 +4081,37 @@ export default function Page() {
                 : undefined
             }
           />,
-          <div key={`n${ds}`} className={`hs-bnum w${w} ${live && ds === todayKey ? "today" : ""}`} style={{ gridColumn: w + 1, gridRow: 1 }}>
-            <span className="bn">{d}</span>
+          <div key={`n${ds}`} className={`hs-bnum w${w} ${live && ds === todayKey ? "today" : ""} ${pick ? "pick" : ""}`} style={{ gridColumn: w + 1, gridRow: 1 }}>
+            {pick && ls.some(offPickable) ? (
+              <button type="button" className="bn" onClick={() => offAll(ds)} title="전체 선택" aria-label={`${prettyDate(ds)} 전체 선택`}>
+                {d}
+              </button>
+            ) : (
+              <span className="bn">{d}</span>
+            )}
           </div>,
-          <div key={`l${ds}`} className={`hs-blist ${live && ds < todayKey ? "past" : ""}`} style={{ gridColumn: w + 1, gridRow: rows }}>
+          <div key={`l${ds}`} className={`hs-blist ${live && ds < todayKey ? "past" : ""} ${pick ? "pick" : ""}`} style={{ gridColumn: w + 1, gridRow: rows }}>
           {ls.map((l) => (
-            <div key={l.id} className={`hs-bl ${lessonTone(l)}`}>
+            <div
+              key={l.id}
+              className={`hs-bl ${lessonTone(l)} ${mode === "ta" && isOff(currentAssistant, l) ? "off" : ""} ${pick ? (offPickable(l) ? "can" : "cannot") : ""}`}
+              {...(pick && offPickable(l)
+                ? {
+                    role: "button",
+                    tabIndex: 0,
+                    "aria-pressed": isOff(currentAssistant, l),
+                    onClick: () => setOff([l.id], !isOff(currentAssistant, l)),
+                    onKeyDown: (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setOff([l.id], !isOff(currentAssistant, l));
+                      }
+                    },
+                  }
+                : {})}
+            >
               <div className="bt">
+                {mode === "ta" && isOff(currentAssistant, l) && <span className="offtag">불가</span>}
                 <b>{l.title}</b>
                 {kindOf(l) && <span className="k">{kindOf(l)}</span>}
                 {mode === "admin" && (l.swapRequests || []).length > 0 && <em className="hs-dot" title="대타 요청" />}
@@ -3561,6 +4166,8 @@ export default function Page() {
     const label =
       mode === "academy"
         ? "전체 출근 일정"
+        : pick
+        ? "불가 수업 선택 · 수업이나 날짜 클릭"
         : mode === "ta"
         ? `${currentAssistant} 출근 일정`
         : mode === "capture"
@@ -3577,7 +4184,7 @@ export default function Page() {
             {year}년 {month}월
           </h2>
           <span className="hs-meta">
-            {mode === "capture" ? `혜성 코멧 학원 - 물리${who === "전체" ? "" : ` · ${who}`}` : `${label} · ${src.length}개`}
+            {mode === "capture" ? `혜성 코멧 학원 - 물리${who === "전체" ? "" : ` · ${who}`}` : `${label}${pick ? "" : ` · ${mode === "ta" ? myLessons.length : src.length}개`}`}
           </span>
         </div>
         <div className="hs-bgrid">
@@ -3612,7 +4219,7 @@ export default function Page() {
   const titles = { academy: "출근 일정", mine: "내 일정", swap: "대타", pay: "정산", sched: "전체 일정", req: "대타 요청", stat: "통계", set: "관리" };
 
   const mainContent = () => {
-    if (!storageReady) return <div className="hs-panel hs-empty">불러오는 중...</div>;
+    if (!storageReady || !authReady) return <div className="hs-panel hs-empty">불러오는 중...</div>;
     if (!authed) return loginView();
     if (isAcademy) return academyView();
     if (isAdminRole) {
@@ -3621,6 +4228,7 @@ export default function Page() {
       if (adminTab === "set") return adminSet();
       return adminSched();
     }
+    if (offMode) return taOff();
     if (taTab === "swap") return taSwap();
     if (taTab === "pay") return taPay();
     return taMine();
@@ -3637,7 +4245,7 @@ export default function Page() {
                 <img className="hs-logo" src={LOGO_SRC} alt="혜성 코멧 학원 로고" width={40} height={40} />
                 <div>
                 <div className="hs-brand">혜성 코멧 학원 - 물리{isAdminRole ? " · 관리자" : ""}</div>
-                <h1>{authed ? (isAcademy ? titles.academy : titles[curTab]) : "로그인"}</h1>
+                <h1>{authed ? (isAcademy ? titles.academy : offMode && !isAdminRole ? "불가 수업 선택" : titles[curTab]) : "로그인"}</h1>
                 </div>
               </div>
               <div className="hs-role" role="group" aria-label="화면 전환">
@@ -3752,6 +4360,28 @@ export default function Page() {
                             >
                               {exporting ? "이미지 만드는 중..." : `${month}월 내 일정 이미지 저장`}
                             </button>
+                            <button
+                              type="button"
+                              className="item"
+                              onClick={() => {
+                                setTaMenu(false);
+                                setOffMode(true);
+                              }}
+                            >
+                              불가 수업 선택
+                            </button>
+                            {cred && cred.name === currentAssistant && (
+                              <button
+                                type="button"
+                                className="item"
+                                onClick={() => {
+                                  setTaMenu(false);
+                                  setSheet({ type: "pw" });
+                                }}
+                              >
+                                비밀번호 변경
+                              </button>
+                            )}
                             {!viaAdmin && pushControl()}
                             <button
                               type="button"
@@ -3778,10 +4408,14 @@ export default function Page() {
           {authed && !isAcademy && (
             <nav className="hs-nav">
               {tabs.map(([k, label, icon]) => (
-                <button key={k} type="button" className={curTab === k ? "on" : ""} onClick={() => setTab(k)}>
+                <button key={k} type="button" className={curTab === k ? "on" : ""} onClick={() => {
+                  setTab(k);
+                  setOffMode(false);
+                }}>
                   {icon}
                   {label}
                   {k === "req" && pendingSwaps.length > 0 && <span className="hs-badge">{pendingSwaps.length}</span>}
+                  {k === "swap" && myCallsOpen > 0 && <span className="hs-badge">{myCallsOpen}</span>}
                 </button>
               ))}
             </nav>
@@ -3789,7 +4423,7 @@ export default function Page() {
         </div>
 
         <aside className="hs-big" aria-label="월간 캘린더">
-          {storageReady && authed && bigCalendar(isAcademy ? "academy" : isAdminRole ? "admin" : "ta")}
+          {storageReady && authReady && authed && bigCalendar(isAcademy ? "academy" : isAdminRole ? "admin" : "ta")}
         </aside>
       </div>
 
@@ -3800,6 +4434,8 @@ export default function Page() {
           </div>
         </div>
       )}
+
+      {authed && role === "assistant" && sheetView()}
 
       {toast && <div className="hs-toast">{toast}</div>}
     </div>
@@ -4100,6 +4736,30 @@ const CSS = `
 .hs-badge{position:absolute;top:-3px;left:calc(50% + 6px);background:var(--danger);color:#fff;font-size:10px;font-weight:700;border-radius:999px;padding:1px 5px;font-family:var(--mono)}
 .hs-toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;padding:9px 14px;border-radius:999px;z-index:50;white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis}
 
+.hs-st{font-size:12px;font-weight:700;border-radius:999px;padding:3px 9px;background:var(--bg);color:var(--sub);white-space:nowrap}
+.hs-st.ok{background:var(--ok-bg);color:var(--ok)} .hs-st.no{background:var(--danger-bg);color:var(--danger)}
+.hs-st.warn{background:var(--swap-bg);color:var(--swap)} .hs-st.on{background:var(--accent-soft);color:var(--accent)}
+.hs-ansrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.hs-ansrow:last-child{border-bottom:0}
+.hs-ansrow .dim{color:var(--sub)}
+.hs-ansrow input{width:18px;height:18px;margin:0 8px 0 0;vertical-align:-4px;accent-color:var(--accent)}
+.hs-note{font-size:13px;font-weight:600;color:var(--swap);background:var(--swap-bg);border-radius:10px;padding:8px 10px;margin-top:6px}
+.hs-bigcount{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums} .hs-bigcount small{font-size:15px;color:var(--sub)}
+.hs-root .hs-link{color:var(--accent);font-weight:700;font-size:13px;min-height:36px;padding:0 4px}
+.hs-offday{display:flex;flex-direction:column;gap:6px}
+.hs-offday .hs-row-between{min-height:36px}
+.hs-root .hs-offrow{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:52px;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:7px 12px;font-weight:600}
+.hs-offrow small{display:block;font-size:12.5px;font-weight:400;color:var(--sub)}
+.hs-root .hs-offrow.on{background:var(--danger-bg);border-color:var(--danger)}
+.hs-root .hs-offrow:disabled{border-style:dashed;background:none;opacity:.7}
+.hs-pwview{display:flex;align-items:center;gap:6px;min-width:0} .hs-pwview code{flex:1;min-width:0;font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+.hs-pwedit{display:flex;gap:6px;min-width:0} .hs-pwedit input{flex:1}
+.hs-sheetback{position:fixed;inset:0;z-index:45;background:rgba(10,14,24,.45);display:flex;align-items:flex-end;justify-content:center}
+.hs-sheet{width:100%;max-width:480px;max-height:88dvh;overflow-y:auto;background:var(--surface);border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px}
+.hs-sheet form{display:flex;flex-direction:column;gap:10px} .hs-sheet h3{font-size:18px;margin:0}
+.hs-sheet form .hs-panel{background:var(--bg)}
+@media (min-width:1000px){.hs-sheetback{align-items:center}.hs-sheet{border-radius:20px}}
+
 /* 큰 캘린더 */
 .hs-big{display:none}
 .hs-bighead{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-bottom:14px}
@@ -4131,6 +4791,11 @@ const CSS = `
 .hs-bl .bp .me{background:var(--mine);color:var(--mine-ink);font-weight:700;border-radius:4px;padding:0 3px}
 .hs-bl .bp .sw{color:var(--swap);font-weight:700}
 .hs-bl .bp .none{color:var(--faint)}
+.hs-bl .offtag{font-size:10.5px;font-weight:700;color:var(--danger);flex-shrink:0}
+.hs-bl.off{background:var(--danger-bg);border-left-color:var(--danger)}
+.hs-blist.pick .hs-bl.can{pointer-events:auto;cursor:pointer;min-height:44px} .hs-blist.pick .hs-bl.can:hover{outline:2px solid var(--danger)}
+.hs-blist.pick .hs-bl.cannot{opacity:.45}
+.hs-bnum.pick button.bn{pointer-events:auto;text-decoration:underline;padding:0 6px;color:inherit}
 
 /* 이미지 저장용 (화면 밖에서 그림) */
 .hs-myimg{width:100%;margin-top:10px}
