@@ -798,6 +798,14 @@ export default function Page() {
 
   useEffect(() => {
     const loadSavedState = async () => {
+      // 예전 버전이 이 기기에 저장해 둔 비밀번호 목록 지우기
+      const cached = readLocal(STORAGE_KEY);
+      if (cached && (cached.assistantPasswords || cached.adminPassword || cached.academyPassword)) {
+        delete cached.assistantPasswords;
+        delete cached.adminPassword;
+        delete cached.academyPassword;
+        writeLocal(STORAGE_KEY, cached);
+      }
       try {
         if (supabase) {
           const { data, error } = await supabase.from("app_state").select("data").eq("id", SUPABASE_STATE_ID).maybeSingle();
