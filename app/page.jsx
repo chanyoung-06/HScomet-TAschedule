@@ -2891,7 +2891,7 @@ export default function Page() {
           {field("현재 비밀번호", "old", { ...pwProps, autoComplete: "current-password" })}
           {field("새 비밀번호", "n1", { ...pwProps, autoComplete: "new-password" })}
           {field("새 비밀번호 확인", "n2", { ...pwProps, autoComplete: "new-password" })}
-          <p className="hs-meta">변경 시 다른 기기는 로그아웃 · 관리자 확인 가능</p>
+          <p className="hs-meta">변경 시 다른 기기는 로그아웃</p>
           <div className="hs-err" role="alert">
             {sheet.err}
           </div>
@@ -3088,7 +3088,7 @@ export default function Page() {
         ) : (
           <>
             <button type="button" className="hs-btn primary" disabled={s.unchecked > 0 || left} onClick={() => submitSettlement(true)}>
-              제출
+              제출 완료
             </button>
             {(s.unchecked > 0 || left) && (
               <p className="hs-meta">{s.unchecked > 0 ? `출근 체크 완료 후 제출 가능 (미체크 ${s.unchecked}건)` : `${month}월 수업 종료 후 제출 가능`}</p>
