@@ -3941,7 +3941,7 @@ export default function Page() {
               미제출 {settleMissing.length}명 알림 발송
             </button>
           )}
-          <p className="hs-meta">미제출자 자동 알림: 매월 말일, 다음 달 8일 밤</p>
+          <p className="hs-meta">미제출자 자동 알림: 매월 말일 18시, 다음 달 8일 밤</p>
         </>
       ) : (
         <p className="hs-meta">정산 대상 없음</p>
