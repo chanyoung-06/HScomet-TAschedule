@@ -1,7 +1,7 @@
 import { db, sendToSubjects } from "@/lib/push";
-import { settleReminders } from "@/lib/settle";
+import { settleAdminSummary } from "@/lib/settle";
 
-// 매일 밤(vercel.json의 cron) 실행: 내일 출근 알림 + 오늘 출근 체크 안 한 수업 알림 + 정산 미제출 재알림(8일. 말일 18시 알림은 /api/push/settle)
+// 매일 밤(vercel.json의 cron) 실행: 내일 출근 알림 + 오늘 출근 체크 안 한 수업 알림 + 정산 미제출 명단을 관리자에게만 재알림(8일. 말일 18시 알림은 /api/push/settle)
 const NO_PERSON = "인원 없음";
 const DAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const kst = (offsetDays = 0) => {
@@ -43,7 +43,7 @@ export async function GET(request) {
       items.push({ role: "assistant", name: n, title: "출근 체크를 안 한 수업이 있어요", body: `${md(today)} ${v.unchecked.join(", ")}` });
   });
   // 정산: 8일에 지난달 미제출자에게 한 번 더
-  if (today.endsWith("-08")) items.push(...settleReminders(st, kst(-10).slice(0, 7), today));
+  if (today.endsWith("-08")) items.push(...settleAdminSummary(st, kst(-10).slice(0, 7), today));
   const r = items.length ? await sendToSubjects(items) : { sent: 0 };
   return Response.json({ today, tomorrow, notifications: items.length, ...r });
 }
